@@ -7,7 +7,7 @@ final class SettingsViewController: NSViewController {
     static let footerHeight: CGFloat = 44
     static var chromeHeight: CGFloat { headerHeight + footerHeight }
     var applicationIcon: NSImage?
-    var runCleanup: @Sendable () async -> String = {
+    var runCleanup: @MainActor @Sendable () async -> SpaceCleanup.Report = {
         await Task.detached(priority: .userInitiated) { SpaceCleanup.perform() }.value
     }
     var onToggle: ((Metric) -> Void)?
@@ -55,7 +55,7 @@ final class SettingsViewController: NSViewController {
         dashboardContent.addSubview(scrollView)
         var y: CGFloat = 4
         for (index, metric) in Metric.allCases.enumerated() {
-            let height: CGFloat = metric == .disk ? 114 : 70
+            let height: CGFloat = metric == .disk ? 126 : 70
             let card = MetricCardView(metric: metric, frame: NSRect(x: 14, y: y, width: 260, height: height))
             if metric == .disk { card.runCleanup = runCleanup }
             card.toggle.tag = index
@@ -260,7 +260,7 @@ private final class MetricCardView: DashboardCardView {
     private let detail = NSTextField(labelWithString: "")
     private let percentage = NSTextField(labelWithString: "")
     private let titleLabel: NSTextField
-    private let cleanupStatus = NSTextField(labelWithString: "缩略图缓存与内存缓存")
+    private let cleanupStatus = NSTextField(labelWithString: "系统缓存、过期日志和临时文件")
     private var renderedColor: MetricColor?
 
     init(metric: Metric, frame: NSRect) {
@@ -305,7 +305,7 @@ private final class MetricCardView: DashboardCardView {
         contentView?.addSubview(percentage)
         detail.font = .systemFont(ofSize: 10)
         detail.textColor = .dashboardSecondaryLabel
-        detail.frame = NSRect(x: 14, y: metric == .disk ? 34 : 6, width: 232, height: metric == .disk ? 28 : 17)
+        detail.frame = NSRect(x: 14, y: metric == .disk ? 46 : 6, width: 232, height: metric == .disk ? 28 : 17)
         detail.maximumNumberOfLines = 2
         detail.setAccessibilityIdentifier("detail-\(metric.rawValue)")
         contentView?.addSubview(detail)
@@ -313,14 +313,15 @@ private final class MetricCardView: DashboardCardView {
             let button = NSButton(title: "一键清理", target: self, action: #selector(cleanup(_:)))
             button.controlSize = .small
             button.bezelStyle = .rounded
-            button.frame = NSRect(x: 10, y: 5, width: 67, height: 24)
-            button.toolTip = "清理快速查看缩略图，再授权回收文件缓存占用的内存"
+            button.frame = NSRect(x: 10, y: 10, width: 67, height: 24)
+            button.toolTip = "清理系统缓存、过期日志和临时文件，再授权回收内存缓存"
             button.setAccessibilityHelp(button.toolTip)
             button.setAccessibilityIdentifier("space-cleanup")
             contentView?.addSubview(button)
             cleanupStatus.font = .systemFont(ofSize: 10)
             cleanupStatus.textColor = .dashboardSecondaryLabel
-            cleanupStatus.frame = NSRect(x: 81, y: 9, width: 168, height: 16)
+            cleanupStatus.frame = NSRect(x: 81, y: 4, width: 171, height: 32)
+            cleanupStatus.maximumNumberOfLines = 2
             cleanupStatus.setAccessibilityIdentifier("cleanup-status")
             contentView?.addSubview(cleanupStatus)
         }
@@ -328,14 +329,18 @@ private final class MetricCardView: DashboardCardView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    var runCleanup: (@Sendable () async -> String)?
+    var runCleanup: (@MainActor @Sendable () async -> SpaceCleanup.Report)?
 
     @objc private func cleanup(_ sender: NSButton) {
         guard sender.isEnabled, let runCleanup else { return }
         sender.isEnabled = false
+        cleanupStatus.toolTip = nil
         cleanupStatus.stringValue = "清理中…"
         Task {
-            cleanupStatus.stringValue = await runCleanup()
+            let report = await runCleanup()
+            cleanupStatus.stringValue = report.amountAndTime + "\n" + report.status
+            cleanupStatus.toolTip = "磁盘净变化按清理前后可用空间计算。移除 \(report.files.removed) 个文件，耗时含内存授权。"
+            cleanupStatus.setAccessibilityHelp(cleanupStatus.toolTip)
             sender.isEnabled = true
         }
     }

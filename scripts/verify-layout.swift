@@ -7,8 +7,19 @@ struct LayoutVerification {
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        DispatchQueue.main.async {
-            do { try render() } catch {
+        let controller = SettingsViewController()
+        if let path = ProcessInfo.processInfo.environment["STATPEEK_FIXTURE_APP_PATH"] {
+            controller.applicationIcon = NSWorkspace.shared.icon(forFile: path)
+        }
+        controller.runCleanup = {
+            SpaceCleanup.Report(delta: 125_000_000, seconds: 4.2, files: .init(), thumbnails: .completed, memory: .completed)
+        }
+        let button = descendants(controller.view).compactMap { $0 as? NSButton }
+            .first { $0.accessibilityIdentifier() == "space-cleanup" }!
+        precondition(button.sendAction(button.action, to: button.target))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            precondition(button.isEnabled)
+            do { try render(controller: controller) } catch {
                 FileHandle.standardError.write(Data("\(error)\n".utf8))
                 Darwin.exit(1)
             }
@@ -18,7 +29,7 @@ struct LayoutVerification {
     }
 
     @MainActor
-    static func render() throws {
+    static func render(controller: SettingsViewController) throws {
         let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let suite = "StatPeekIndependentLayout.\(UUID().uuidString)"
@@ -29,10 +40,6 @@ struct LayoutVerification {
         for (index, free) in [310, 308, 309, 306, 307, 312, 310, 311].enumerated() {
             try store!.append(DiskSample(date: start.addingTimeInterval(Double(index) * 300),
                                         availableBytes: Int64(free) * 1_000_000_000, volumeID: "synthetic-independent-layout"))
-        }
-        let controller = SettingsViewController()
-        if let path = ProcessInfo.processInfo.environment["STATPEEK_FIXTURE_APP_PATH"] {
-            controller.applicationIcon = NSWorkspace.shared.icon(forFile: path)
         }
         defer {
             controller.updateDiskHistory(store: nil, nextRecordingDate: nil, error: nil)

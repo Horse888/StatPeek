@@ -4,6 +4,9 @@ import AppKit
 @MainActor
 final class DashboardPresentationController {
     let panel: NSPanel
+    // The system authorization dialog takes focus. Leave the result visible in the
+    // current panel, while explicit Escape and status-item dismissal still work.
+    var cleanupInProgress = false
     var onClose: (() -> Void)?
     var isShown: Bool { panel.isVisible }
     private var anchorRect = NSRect.zero
@@ -113,7 +116,7 @@ final class DashboardPresentationController {
     /// Both event monitors use this route. Status-bar mouse-down belongs to the toggle action,
     /// and auxiliary windows (the native color picker) belong to this app's dashboard interaction.
     func handleMouseDown(at point: NSPoint, inAppWindow: Bool) {
-        guard isShown, !anchorRect.contains(point), !panel.frame.contains(point), !inAppWindow else { return }
+        guard isShown, !cleanupInProgress, !anchorRect.contains(point), !panel.frame.contains(point), !inAppWindow else { return }
         close()
     }
 
@@ -130,7 +133,7 @@ final class DashboardPresentationController {
     }
 
     func handleAppDeactivation(duringStatusClick: Bool) {
-        if !duringStatusClick && pendingStatusPress == nil { close() }
+        if !cleanupInProgress && !duringStatusClick && pendingStatusPress == nil { close() }
     }
 
     /// Consume Escape before the native picker can hide only its NSWindow and leave isShown stale.

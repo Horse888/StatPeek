@@ -24,6 +24,12 @@ final class StatusBarController: NSObject {
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleNone
         }
+        let cleanup = settings.runCleanup
+        settings.runCleanup = { [weak self] in
+            self?.presentation.cleanupInProgress = true
+            defer { self?.presentation.cleanupInProgress = false }
+            return await cleanup()
+        }
         presentation.onClose = { [weak self] in
             guard let self else { return }
             self.settings.stopSymbolMotion()

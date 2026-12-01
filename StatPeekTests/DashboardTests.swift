@@ -4,13 +4,43 @@ import XCTest
 final class DashboardTests: XCTestCase {
     func testCleanupReportsBothOutcomes() {
         var commands = [SpaceCleanup.Command]()
-        let result = SpaceCleanup.perform {
+        var samples = [1200, 4200].makeIterator()
+        let result = SpaceCleanup.perform(cleanFiles: { .init(removed: 2, failed: 1) }, sample: {
+            samples.next().map { DiskSample(date: Date(), availableBytes: Int64($0), volumeID: "fixture") }
+        }, run: {
             commands.append($0)
             return $0 == .thumbnails ? .completed : .cancelled
-        }
+        })
         XCTAssertEqual(commands, [.thumbnails, .memory])
-        XCTAssertEqual(result, "缩略图缓存已清理 · 内存清理已取消")
-        XCTAssertEqual(SpaceCleanup.perform { _ in .failed }, "缩略图清理失败 · 内存清理失败")
+        XCTAssertEqual(result.delta, 3000)
+        XCTAssertTrue(result.amountAndTime.hasPrefix("磁盘净增 3.0K · "))
+        XCTAssertEqual(result.status, "磁盘部分未清理 · 内存已取消")
+        XCTAssertNil(SpaceCleanup.perform(cleanFiles: { .init() }, sample: { nil }, run: { _ in .failed }).delta)
+    }
+
+    func testOnlyExpiredUnusedDisposableFilesAreRemoved() throws {
+        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let sub = root.appendingPathComponent("book")
+        try fm.createDirectory(at: sub, withIntermediateDirectories: false)
+        // Shift the cleanup clock rather than changing file timestamps on disk.
+        let future = Date().addingTimeInterval(31 * 86_400)
+        let names = ["book/index.cshelpindex", "book/still.tmp", "stale.tmp", "open.tmp", "keep.txt",
+                     "duplicate.tmp", "crash.ips", "last.log.3.gz", "current.log"]
+        for name in names { try Data([42]).write(to: root.appendingPathComponent(name)) }
+        try fm.linkItem(at: root.appendingPathComponent("duplicate.tmp"), to: root.appendingPathComponent("hard.tmp"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link.tmp"), withDestinationURL: root.appendingPathComponent("keep.txt"))
+        let handle = try FileHandle(forReadingFrom: root.appendingPathComponent("open.tmp"))
+        defer { try? handle.close() }
+        XCTAssertEqual(DisposableFiles.clean(root: root, kind: .temporary, now: Date()).removed, 0)
+        for kind in [DisposableFiles.Kind.temporary, .helpIndex, .diagnostic, .rotatedLog] {
+            XCTAssertEqual(DisposableFiles.clean(root: root, kind: kind, now: future).removed, 1)
+        }
+        for name in ["open.tmp", "book/still.tmp", "duplicate.tmp", "hard.tmp", "link.tmp", "keep.txt", "current.log"] {
+            XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(name).path), name)
+        }
     }
 
     @MainActor
@@ -20,7 +50,7 @@ final class DashboardTests: XCTestCase {
         calls.assertForOverFulfill = true
         settings.runCleanup = {
             calls.fulfill()
-            return "缩略图缓存已清理 · 内存缓存已清理"
+            return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, files: .init(), thumbnails: .completed, memory: .completed)
         }
         let views = descendants(settings.view)
         let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
@@ -32,7 +62,7 @@ final class DashboardTests: XCTestCase {
         await fulfillment(of: [calls], timeout: 1)
         XCTAssertTrue(button.isEnabled)
         try isolated { settings.update(snapshot: MetricSnapshot(), selection: MetricSelection(defaults: $0)) }
-        XCTAssertEqual(status.stringValue, "缩略图缓存已清理 · 内存缓存已清理")
+        XCTAssertEqual(status.stringValue, "磁盘净增 468.0M · 7.1 秒\n磁盘清理完成 · 内存已清理")
         assertLabelsFit(in: settings.view)
     }
 

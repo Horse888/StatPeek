@@ -6,6 +6,19 @@ final class PresentationTests: XCTestCase {
     private let anchor = NSRect(x: 1200, y: 870, width: 107, height: 24)
 
     @MainActor
+    func testCleanupAuthorizationPreservesVisiblePanelUntilExplicitDismissal() {
+        let presenter = fixture()
+        defer { presenter.close() }
+        presenter.toggle(anchor: anchor, visibleFrame: screen, activate: false)
+        presenter.cleanupInProgress = true
+        presenter.handleAppDeactivation(duringStatusClick: false)
+        presenter.handleMouseDown(at: .zero, inAppWindow: false)
+        XCTAssertTrue(presenter.isShown)
+        presenter.toggle(anchor: anchor, visibleFrame: screen, activate: false)
+        XCTAssertFalse(presenter.isShown)
+    }
+
+    @MainActor
     func testObservedStatusPressClosesWhenButtonActionHasNoCurrentMouseEvent() throws {
         try assertObservedStatusPressCloses(forwardsNewEvent: false)
     }

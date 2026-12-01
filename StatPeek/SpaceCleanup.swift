@@ -28,15 +28,51 @@ enum SpaceCleanup {
 
     enum Outcome { case completed, cancelled, failed }
 
-    static func perform(run: (Command) -> Outcome = execute) -> String {
-        let disk = run(.thumbnails) == .completed ? "缩略图缓存已清理" : "缩略图清理失败"
-        let memory: String
-        switch run(.memory) {
-        case .completed: memory = "内存缓存已清理"
-        case .cancelled: memory = "内存清理已取消"
-        case .failed: memory = "内存清理失败"
+    struct Report {
+        let delta: Int64?
+        let seconds: TimeInterval
+        let files: DisposableFiles.Tally
+        let thumbnails: Outcome
+        let memory: Outcome
+
+        var amountAndTime: String {
+            let space = delta.map {
+                ($0 < 0 ? "磁盘净减 " : "磁盘净增 ") + DiskFormatter.format(bytes: abs($0))
+            } ?? "空间变化未知"
+            return space + String(format: " · %.1f 秒", seconds)
         }
-        return disk + " · " + memory
+
+        var status: String {
+            let disk = files.failed > 0 || thumbnails != .completed ? "磁盘部分未清理" : "磁盘清理完成"
+            let ram: String
+            switch memory {
+            case .completed: ram = "内存已清理"
+            case .cancelled: ram = "内存已取消"
+            case .failed: ram = "内存清理失败"
+            }
+            return disk + " · " + ram
+        }
+    }
+
+    static func perform(cleanFiles: () -> DisposableFiles.Tally = DisposableFiles.clean,
+                        sample: () -> DiskSample? = { DiskSpaceReader.read(at: Date()) },
+                        run: (Command) -> Outcome = execute) -> Report {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let before = sample()
+        let files = cleanFiles()
+        let thumbnails = run(.thumbnails)
+        let after = sample()
+        let delta: Int64?
+        if let before, let after, before.volumeID == after.volumeID {
+            delta = after.availableBytes - before.availableBytes
+        } else {
+            delta = nil
+        }
+        let memory = run(.memory)
+        let elapsed = start.duration(to: clock.now).components
+        return Report(delta: delta, seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
+                      files: files, thumbnails: thumbnails, memory: memory)
     }
 
     private static func execute(_ command: Command) -> Outcome {

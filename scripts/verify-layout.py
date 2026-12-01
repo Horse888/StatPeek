@@ -26,7 +26,7 @@ def main():
     build = next(item['buildSettings'] for item in settings if item['target'] == 'StatPeek')
     runner = Path(build['TARGET_BUILD_DIR']) / 'StatPeekLayoutVerification'
     runner.parent.mkdir(parents=True, exist_ok=True)
-    sources = ['SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
+    sources = ['DisposableFiles', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
                'StatusStripLayout', 'StatusStripText', 'StatusStripView', 'SystemSampler', 'LoginItemController', 'DashboardPresentationController',
                'DiskHistory', 'DiskHistoryStore', 'DiskHistoryViewController']
     fixture = ('verify-status-strip.swift' if args.status_strip else
