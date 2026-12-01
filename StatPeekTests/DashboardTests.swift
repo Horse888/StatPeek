@@ -2,6 +2,40 @@ import AppKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testCleanupReportsBothOutcomes() {
+        var commands = [SpaceCleanup.Command]()
+        let result = SpaceCleanup.perform {
+            commands.append($0)
+            return $0 == .thumbnails ? .completed : .cancelled
+        }
+        XCTAssertEqual(commands, [.thumbnails, .memory])
+        XCTAssertEqual(result, "缩略图缓存已清理 · 内存清理已取消")
+        XCTAssertEqual(SpaceCleanup.perform { _ in .failed }, "缩略图清理失败 · 内存清理失败")
+    }
+
+    @MainActor
+    func testCleanupButtonShowsProgressAndResultAcrossMetricRefreshes() async throws {
+        let settings = SettingsViewController()
+        let calls = expectation(description: "One cleanup request")
+        calls.assertForOverFulfill = true
+        settings.runCleanup = {
+            calls.fulfill()
+            return "缩略图缓存已清理 · 内存缓存已清理"
+        }
+        let views = descendants(settings.view)
+        let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
+        let status = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "cleanup-status" } as? NSTextField)
+        for _ in 0..<2 { XCTAssertTrue(button.sendAction(button.action, to: button.target)) }
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(status.stringValue, "清理中…")
+        for _ in 0..<100 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        await fulfillment(of: [calls], timeout: 1)
+        XCTAssertTrue(button.isEnabled)
+        try isolated { settings.update(snapshot: MetricSnapshot(), selection: MetricSelection(defaults: $0)) }
+        XCTAssertEqual(status.stringValue, "缩略图缓存已清理 · 内存缓存已清理")
+        assertLabelsFit(in: settings.view)
+    }
+
     @MainActor
     func testIndependentWindowLayoutAndScrollAtDifferentScreenHeights() throws {
         _ = NSApplication.shared

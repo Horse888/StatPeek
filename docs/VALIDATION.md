@@ -1,5 +1,11 @@
 # 验证记录
 
+## 0.3.9 / Build 33 · 2026-12-02 · 一键清理
+
+Release 构建完成，66 项测试通过。使用替代执行器验证了按钮重复点击、进度、结果保留及部分成功和取消路径。授权脚本通过系统编译器检查，未在用户账户执行实际清理或测量回收量。修改前后各采集 20 个独立测试窗口状态，使用合成数据。[界面对比](evidence/space-cleanup-20261202/comparison.html)
+
+已替换个人 Applications 安装副本并后台启动，核对唯一进程路径、严格签名与构建及安装的可执行文件 SHA-256（5371fbd0ba05a4830c6e82f7396bb916c382505e835476abe480ef67a67ddecd）。
+
 ## 0.3.9 / Build 32 · 2026-11-02 · DMG 封装
 
 - 将已验证的个人 Applications Release 副本直接封装为 `dist/StatPeek-0.3.9-32-universal.dmg`，未重新编译、递增 build、重签名或打断现有进程。包含 Apple Silicon / Intel 两种架构，镜像内只有 App 与推荐复制到 `~/Applications` 的安装说明，没有个人偏好或磁盘历史。
