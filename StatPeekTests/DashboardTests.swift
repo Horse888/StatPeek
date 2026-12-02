@@ -18,6 +18,28 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(SpaceCleanup.perform(cleanFiles: { .init() }, sample: { nil }, run: { _ in .failed }).delta)
     }
 
+    func testCleanupAcrossBatchesKeepsReadAndEventOnlyDescriptors() throws {
+        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        for index in 0..<70 {
+            try Data([1]).write(to: root.appendingPathComponent("entry-\(index).tmp"))
+        }
+        let watched = root.appendingPathComponent("entry-18.tmp")
+        let descriptor = open(watched.path, O_EVTONLY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        defer { close(descriptor) }
+        let read = root.appendingPathComponent("entry-48.tmp")
+        let handle = try FileHandle(forReadingFrom: read)
+        defer { try? handle.close() }
+        let tally = DisposableFiles.clean(root: root, kind: .temporary, now: Date(timeIntervalSinceNow: 31 * 86_400))
+        XCTAssertEqual(tally.removed, 68)
+        XCTAssertEqual(tally.failed, 0)
+        XCTAssertTrue(fm.fileExists(atPath: watched.path))
+        XCTAssertTrue(fm.fileExists(atPath: read.path))
+    }
+
     func testOnlyExpiredUnusedDisposableFilesAreRemoved() throws {
         let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
