@@ -76,6 +76,9 @@ final class DashboardPresentationController {
             shownAt = ProcessInfo.processInfo.systemUptime
             hiddenAt = nil
             if activate {
+                // A hidden background launch can suppress the first window order.
+                // An explicit status-item action should reveal only our accessory panel.
+                NSApp.unhideWithoutActivation()
                 panel.makeKeyAndOrderFront(nil)
             } else {
                 panel.orderFront(nil)
