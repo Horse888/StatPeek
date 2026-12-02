@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
-    func testCleanupReportsBothOutcomes() {
+    func testDiskCleanupRunsWithoutRequestingMemoryAuthorization() {
         var commands = [SpaceCleanup.Command]()
         var samples = [1200, 4200].makeIterator()
         let result = SpaceCleanup.perform(cleanFiles: { .init(removed: 2, failed: 1) }, sample: {
@@ -11,10 +11,10 @@ final class DashboardTests: XCTestCase {
             commands.append($0)
             return $0 == .thumbnails ? .completed : .cancelled
         })
-        XCTAssertEqual(commands, [.thumbnails, .memory])
+        XCTAssertEqual(commands, [.thumbnails])
         XCTAssertEqual(result.delta, 3000)
         XCTAssertTrue(result.amountAndTime.hasPrefix("磁盘净增 3.0K · "))
-        XCTAssertEqual(result.status, "磁盘部分未清理 · 内存已取消")
+        XCTAssertEqual(result.status, "磁盘部分未清理")
         XCTAssertNil(SpaceCleanup.perform(cleanFiles: { .init() }, sample: { nil }, run: { _ in .failed }).delta)
     }
 
@@ -72,7 +72,7 @@ final class DashboardTests: XCTestCase {
         calls.assertForOverFulfill = true
         settings.runCleanup = {
             calls.fulfill()
-            return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, files: .init(), thumbnails: .completed, memory: .completed)
+            return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, files: .init(), thumbnails: .completed)
         }
         let views = descendants(settings.view)
         let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
@@ -84,14 +84,14 @@ final class DashboardTests: XCTestCase {
         await fulfillment(of: [calls], timeout: 1)
         XCTAssertTrue(button.isEnabled)
         try isolated { settings.update(snapshot: MetricSnapshot(), selection: MetricSelection(defaults: $0)) }
-        XCTAssertEqual(status.stringValue, "磁盘净增 468.0M · 7.1 秒\n磁盘清理完成 · 内存已清理")
+        XCTAssertEqual(status.stringValue, "磁盘净增 468.0M · 7.1 秒\n磁盘清理完成")
         assertLabelsFit(in: settings.view)
     }
 
     @MainActor
     func testMemoryButtonRunsOnlyMemoryCleanupAndLocksBothActions() async throws {
         let settings = SettingsViewController()
-        settings.runCleanup = { XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, files: .init(), thumbnails: .failed, memory: .failed) }
+        settings.runCleanup = { XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, files: .init(), thumbnails: .failed) }
         settings.runMemoryCleanup = {
             var samples = [Int64(100_000_000), 300_000_000].makeIterator()
             return SpaceCleanup.performMemory(sample: { samples.next() }, run: { command in

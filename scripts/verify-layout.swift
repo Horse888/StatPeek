@@ -12,7 +12,7 @@ struct LayoutVerification {
             controller.applicationIcon = NSWorkspace.shared.icon(forFile: path)
         }
         controller.runCleanup = {
-            SpaceCleanup.Report(delta: 125_000_000, seconds: 4.2, files: .init(), thumbnails: .completed, memory: .completed)
+            SpaceCleanup.Report(delta: 125_000_000, seconds: 4.2, files: .init(), thumbnails: .completed)
         }
         controller.runMemoryCleanup = {
             SpaceCleanup.MemoryReport(outcome: .completed, delta: 350_000_000, seconds: 2.1)

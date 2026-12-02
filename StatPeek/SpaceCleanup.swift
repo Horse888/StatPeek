@@ -2,29 +2,7 @@ import Foundation
 
 /// Only fixed system commands are accepted. The thumbnail reset runs as the current user.
 enum SpaceCleanup {
-    enum Command {
-        case thumbnails, memory
-
-        var executable: String {
-            switch self {
-            case .thumbnails: "/usr/bin/qlmanage"
-            case .memory: "/usr/bin/osascript"
-            }
-        }
-
-        var arguments: [String] {
-            switch self {
-            case .thumbnails: ["-r", "cache"]
-            case .memory: ["-e", """
-                try
-                    do shell script "/usr/sbin/purge" with administrator privileges with prompt "StatPeek 请求回收文件缓存占用的内存。"
-                on error number -128
-                    return "cancelled"
-                end try
-                """]
-            }
-        }
-    }
+    enum Command { case thumbnails, memory }
 
     enum Outcome {
         case completed, cancelled, failed
@@ -73,7 +51,6 @@ enum SpaceCleanup {
         let seconds: TimeInterval
         let files: DisposableFiles.Tally
         let thumbnails: Outcome
-        let memory: Outcome
 
         var amountAndTime: String {
             let space = delta.map {
@@ -83,8 +60,7 @@ enum SpaceCleanup {
         }
 
         var status: String {
-            let disk = files.failed > 0 || thumbnails != .completed ? "磁盘部分未清理" : "磁盘清理完成"
-            return disk + " · " + memory.memoryStatus
+            files.failed > 0 || thumbnails != .completed ? "磁盘部分未清理" : "磁盘清理完成"
         }
     }
 
@@ -102,23 +78,108 @@ enum SpaceCleanup {
         } else {
             delta = nil
         }
-        let memory = run(.memory)
         return Report(delta: delta, seconds: elapsedSeconds(since: start),
-                      files: files, thumbnails: thumbnails, memory: memory)
+                      files: files, thumbnails: thumbnails)
     }
 
     private static func execute(_ command: Command) -> Outcome {
+        if command == .memory { return MemoryAuthorizationSession.shared.purge() }
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: command.executable)
-        task.arguments = command.arguments
-        let output = Pipe()
-        task.standardOutput = output
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
+        task.arguments = ["-r", "cache"]
+        task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         do { try task.run() } catch { return .failed }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
-        guard task.terminationReason == .exit, task.terminationStatus == 0 else { return .failed }
-        let reply = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return reply == "cancelled" ? .cancelled : .completed
+        return task.terminationReason == .exit && task.terminationStatus == 0 ? .completed : .failed
+    }
+}
+
+
+// The script process is unprivileged. Only its fixed purge command uses the
+// system authorization dialog. A private pipe keeps the same script invocation
+// alive for back-to-back requests within Apple's authorization grace period.
+final class MemoryAuthorizationSession: @unchecked Sendable {
+    static let shared = MemoryAuthorizationSession()
+    static let script = """
+        use framework "Foundation"
+        use scripting additions
+        set input to current application's NSFileHandle's fileHandleWithStandardInput()
+        set output to current application's NSFileHandle's fileHandleWithStandardOutput()
+        repeat
+            set request to input's readDataOfLength:1
+            if (request's |length|() as integer) is 0 then exit repeat
+            set token to (current application's NSString's alloc()'s initWithData:request encoding:4) as text
+            if token is not "P" then exit repeat
+            try
+                do shell script "/usr/sbin/purge" with administrator privileges with prompt "StatPeek 请求回收文件缓存占用的内存。"
+                set reply to "1"
+            on error number code
+                set reply to "F"
+                if code = -128 then set reply to "C"
+            end try
+            set response to (current application's NSString's stringWithString:reply)'s dataUsingEncoding:4
+            output's writeData:response
+        end repeat
+        return
+        """
+
+    private struct Worker {
+        let process: Process
+        let input: FileHandle
+        let output: FileHandle
+    }
+
+    private let queue = DispatchQueue(label: "com.zyapps.StatPeek.memory-authorization")
+    private var worker: Worker?
+    private var expiry: DispatchWorkItem?
+
+    func purge() -> SpaceCleanup.Outcome {
+        queue.sync {
+            expiry?.cancel()
+            do {
+                if worker?.process.isRunning != true {
+                    closeWorker()
+                    worker = try launchWorker()
+                }
+                guard let worker else { return .failed }
+                try worker.input.write(contentsOf: Data("P".utf8))
+                let reply = try worker.output.read(upToCount: 1)
+                guard reply == Data("1".utf8) else {
+                    closeWorker()
+                    return reply == Data("C".utf8) ? .cancelled : .failed
+                }
+                let expiry = DispatchWorkItem { [weak self] in self?.closeWorker() }
+                self.expiry = expiry
+                queue.asyncAfter(deadline: .now() + 300, execute: expiry)
+                return .completed
+            } catch {
+                closeWorker()
+                return .failed
+            }
+        }
+    }
+
+    private func launchWorker() throws -> Worker {
+        let input = Pipe()
+        let output = Pipe()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", Self.script]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(.EIO)
+        }
+        try process.run()
+        return Worker(process: process, input: input.fileHandleForWriting, output: output.fileHandleForReading)
+    }
+
+    private func closeWorker() {
+        try? worker?.input.close() // EOF ends the script, also when StatPeek exits.
+        try? worker?.output.close()
+        worker = nil
+        expiry = nil
     }
 }
