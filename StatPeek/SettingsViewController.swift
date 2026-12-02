@@ -10,6 +10,10 @@ final class SettingsViewController: NSViewController {
     var runCleanup: @MainActor @Sendable () async -> SpaceCleanup.Report = {
         await Task.detached(priority: .userInitiated) { SpaceCleanup.perform() }.value
     }
+    var runMemoryCleanup: @MainActor @Sendable () async -> SpaceCleanup.MemoryReport = {
+        await Task.detached(priority: .userInitiated) { SpaceCleanup.performMemory() }.value
+    }
+    var onCleanupActivity: ((Bool) -> Void)?
     var onToggle: ((Metric) -> Void)?
     var onColor: ((Metric, MetricColor) -> Void)?
     var onLoginToggle: ((Bool) -> Void)?
@@ -55,9 +59,15 @@ final class SettingsViewController: NSViewController {
         dashboardContent.addSubview(scrollView)
         var y: CGFloat = 4
         for (index, metric) in Metric.allCases.enumerated() {
-            let height: CGFloat = metric == .disk ? 126 : 70
+            let height: CGFloat = switch metric {
+            case .disk: 126
+            case .memory: 110
+            default: 70
+            }
             let card = MetricCardView(metric: metric, frame: NSRect(x: 14, y: y, width: 260, height: height))
-            if metric == .disk { card.runCleanup = runCleanup }
+            card.cleanupButton?.tag = index
+            card.cleanupButton?.target = self
+            card.cleanupButton?.action = #selector(cleanup(_:))
             card.toggle.tag = index
             card.toggle.target = self
             card.toggle.action = #selector(toggleMetric(_:))
@@ -199,6 +209,30 @@ final class SettingsViewController: NSViewController {
         updateSymbolMotion()
     }
 
+    @objc private func cleanup(_ sender: NSButton) {
+        let metric = Metric.allCases[sender.tag]
+        guard sender.isEnabled, let card = cards[metric] else { return }
+        for card in cards.values { card.setCleanupEnabled(false) }
+        onCleanupActivity?(true)
+        card.cleanupStatus.stringValue = "清理中…"
+        card.cleanupStatus.toolTip = nil
+        card.cleanupStatus.setAccessibilityHelp(nil)
+        Task {
+            if metric == .memory {
+                let result = await runMemoryCleanup()
+                card.cleanupStatus.stringValue = result.summary
+                card.cleanupStatus.toolTip = "空闲内存按操作前后两次采样计算，耗时包含系统授权。"
+            } else {
+                let report = await runCleanup()
+                card.cleanupStatus.stringValue = report.amountAndTime + "\n" + report.status
+                card.cleanupStatus.toolTip = "磁盘净变化按清理前后可用空间计算。移除 \(report.files.removed) 个文件，耗时含内存授权。"
+            }
+            card.cleanupStatus.setAccessibilityHelp(card.cleanupStatus.toolTip)
+            for card in cards.values { card.setCleanupEnabled(true) }
+            onCleanupActivity?(false)
+        }
+    }
+
     @objc private func colorChanged(_ sender: MetricColorButton) {
         guard let color = MetricColor(nsColor: sender.color) else { return }
         onColor?(sender.metric, color)
@@ -260,7 +294,8 @@ private final class MetricCardView: DashboardCardView {
     private let detail = NSTextField(labelWithString: "")
     private let percentage = NSTextField(labelWithString: "")
     private let titleLabel: NSTextField
-    private let cleanupStatus = NSTextField(labelWithString: "系统缓存、过期日志和临时文件")
+    let cleanupStatus = NSTextField(labelWithString: "")
+    private(set) var cleanupButton: NSButton?
     private var renderedColor: MetricColor?
 
     init(metric: Metric, frame: NSRect) {
@@ -305,44 +340,46 @@ private final class MetricCardView: DashboardCardView {
         contentView?.addSubview(percentage)
         detail.font = .systemFont(ofSize: 10)
         detail.textColor = .dashboardSecondaryLabel
-        detail.frame = NSRect(x: 14, y: metric == .disk ? 46 : 6, width: 232, height: metric == .disk ? 28 : 17)
+        detail.frame = NSRect(x: 14, y: (metric == .disk || metric == .memory) ? 46 : 6, width: 232, height: metric == .disk ? 28 : 17)
         detail.maximumNumberOfLines = 2
         detail.setAccessibilityIdentifier("detail-\(metric.rawValue)")
         contentView?.addSubview(detail)
-        if metric == .disk {
-            let button = NSButton(title: "一键清理", target: self, action: #selector(cleanup(_:)))
-            button.controlSize = .small
+        if metric == .disk || metric == .memory {
+            let button = NSButton(title: "一键清理", target: nil, action: nil)
+            cleanupButton = button
             button.bezelStyle = .rounded
-            button.frame = NSRect(x: 10, y: 10, width: 67, height: 24)
-            button.toolTip = "清理系统缓存、过期日志和临时文件，再授权回收内存缓存"
+            button.isBordered = false
+            button.wantsLayer = true
+            button.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.34, blue: 0.72, alpha: 1).cgColor
+            button.layer?.cornerRadius = 7
+            button.contentTintColor = .white
+            button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white
+            ])
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.imageScaling = .scaleProportionallyDown
+            button.frame = NSRect(x: 14, y: 8, width: 84, height: 27)
+            button.toolTip = metric == .memory ? "授权回收文件缓存占用的内存" : "清理系统缓存、过期日志和临时文件，再授权回收内存缓存"
+            button.setAccessibilityLabel(metric == .disk ? "一键清理磁盘空间" : "一键清理内存")
             button.setAccessibilityHelp(button.toolTip)
-            button.setAccessibilityIdentifier("space-cleanup")
+            button.setAccessibilityIdentifier(metric == .disk ? "space-cleanup" : "memory-cleanup")
+            cleanupStatus.stringValue = metric == .disk ? "系统缓存、过期日志和临时文件" : "回收文件缓存占用的内存"
             contentView?.addSubview(button)
             cleanupStatus.font = .systemFont(ofSize: 10)
             cleanupStatus.textColor = .dashboardSecondaryLabel
-            cleanupStatus.frame = NSRect(x: 81, y: 4, width: 171, height: 32)
+            cleanupStatus.frame = NSRect(x: 104, y: 4, width: 149, height: 32)
             cleanupStatus.maximumNumberOfLines = 2
-            cleanupStatus.setAccessibilityIdentifier("cleanup-status")
+            cleanupStatus.setAccessibilityIdentifier(metric == .disk ? "cleanup-status" : "memory-cleanup-status")
             contentView?.addSubview(cleanupStatus)
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    var runCleanup: (@MainActor @Sendable () async -> SpaceCleanup.Report)?
-
-    @objc private func cleanup(_ sender: NSButton) {
-        guard sender.isEnabled, let runCleanup else { return }
-        sender.isEnabled = false
-        cleanupStatus.toolTip = nil
-        cleanupStatus.stringValue = "清理中…"
-        Task {
-            let report = await runCleanup()
-            cleanupStatus.stringValue = report.amountAndTime + "\n" + report.status
-            cleanupStatus.toolTip = "磁盘净变化按清理前后可用空间计算。移除 \(report.files.removed) 个文件，耗时含内存授权。"
-            cleanupStatus.setAccessibilityHelp(cleanupStatus.toolTip)
-            sender.isEnabled = true
-        }
+    func setCleanupEnabled(_ enabled: Bool) {
+        cleanupButton?.isEnabled = enabled
+        cleanupButton?.alphaValue = enabled ? 1 : 0.55
     }
 
     func update(snapshot: MetricSnapshot, selected: Bool, color: MetricColor) {

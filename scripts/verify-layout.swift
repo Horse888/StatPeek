@@ -14,16 +14,25 @@ struct LayoutVerification {
         controller.runCleanup = {
             SpaceCleanup.Report(delta: 125_000_000, seconds: 4.2, files: .init(), thumbnails: .completed, memory: .completed)
         }
+        controller.runMemoryCleanup = {
+            SpaceCleanup.MemoryReport(outcome: .completed, delta: 350_000_000, seconds: 2.1)
+        }
         let button = descendants(controller.view).compactMap { $0 as? NSButton }
             .first { $0.accessibilityIdentifier() == "space-cleanup" }!
         precondition(button.sendAction(button.action, to: button.target))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             precondition(button.isEnabled)
-            do { try render(controller: controller) } catch {
-                FileHandle.standardError.write(Data("\(error)\n".utf8))
-                Darwin.exit(1)
+            let memory = descendants(controller.view).compactMap { $0 as? NSButton }
+                .first { $0.accessibilityIdentifier() == "memory-cleanup" }!
+            precondition(memory.sendAction(memory.action, to: memory.target))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                precondition(memory.isEnabled)
+                do { try render(controller: controller) } catch {
+                    FileHandle.standardError.write(Data("\(error)\n".utf8))
+                    Darwin.exit(1)
+                }
+                Darwin.exit(0)
             }
-            Darwin.exit(0)
         }
         app.run()
     }

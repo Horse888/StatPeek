@@ -89,6 +89,35 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
+    func testMemoryButtonRunsOnlyMemoryCleanupAndLocksBothActions() async throws {
+        let settings = SettingsViewController()
+        settings.runCleanup = { XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, files: .init(), thumbnails: .failed, memory: .failed) }
+        settings.runMemoryCleanup = {
+            var samples = [Int64(100_000_000), 300_000_000].makeIterator()
+            return SpaceCleanup.performMemory(sample: { samples.next() }, run: { command in
+                XCTAssertEqual(command, .memory)
+                return .completed
+            })
+        }
+        let views = descendants(settings.view)
+        let memory = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "memory-cleanup" } as? NSButton)
+        let disk = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
+        let status = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "memory-cleanup-status" } as? NSTextField)
+        XCTAssertTrue(memory.sendAction(memory.action, to: memory.target))
+        XCTAssertFalse(memory.isEnabled)
+        XCTAssertFalse(disk.isEnabled)
+        XCTAssertTrue(disk.sendAction(disk.action, to: disk.target))
+        for _ in 0..<100 where !memory.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(disk.isEnabled)
+        XCTAssertTrue(status.stringValue.hasPrefix("空闲内存净增 200.0M\n内存已清理"))
+        assertLabelsFit(in: settings.view)
+        for outcome in [SpaceCleanup.Outcome.cancelled, .failed] {
+            let report = SpaceCleanup.performMemory(sample: { nil }, run: { _ in outcome })
+            XCTAssertTrue(report.summary.hasPrefix(outcome.memoryStatus))
+        }
+    }
+
+    @MainActor
     func testIndependentWindowLayoutAndScrollAtDifferentScreenHeights() throws {
         _ = NSApplication.shared
         try isolated { defaults in

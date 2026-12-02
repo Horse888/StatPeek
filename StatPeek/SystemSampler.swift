@@ -53,7 +53,7 @@ final class SystemSampler {
         return current.utilization(since: previous)
     }
 
-    private func memoryUsage() -> Double? {
+    private static func memoryStatistics() -> (vm_statistics64_data_t, vm_size_t)? {
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
         var stats = vm_statistics64_data_t()
@@ -68,6 +68,16 @@ final class SystemSampler {
         guard result == KERN_SUCCESS, host_page_size(host, &pageSize) == KERN_SUCCESS else {
             return nil
         }
+        return (stats, pageSize)
+    }
+
+    static func freeMemoryBytes() -> Int64? {
+        guard let (stats, pageSize) = memoryStatistics() else { return nil }
+        return Int64(stats.free_count) * Int64(pageSize)
+    }
+
+    private func memoryUsage() -> Double? {
+        guard let (stats, pageSize) = Self.memoryStatistics() else { return nil }
         return MetricMath.memoryUsage(active: UInt64(stats.active_count),
                                       wired: UInt64(stats.wire_count),
                                       compressed: UInt64(stats.compressor_page_count),

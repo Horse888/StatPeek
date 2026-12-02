@@ -26,7 +26,47 @@ enum SpaceCleanup {
         }
     }
 
-    enum Outcome { case completed, cancelled, failed }
+    enum Outcome {
+        case completed, cancelled, failed
+
+        var memoryStatus: String {
+            switch self {
+            case .completed: "内存已清理"
+            case .cancelled: "内存已取消"
+            case .failed: "内存清理失败"
+            }
+        }
+    }
+
+    struct MemoryReport {
+        let outcome: Outcome
+        let delta: Int64?
+        let seconds: TimeInterval
+
+        var summary: String {
+            let duration = String(format: "%.1f 秒", seconds)
+            guard outcome == .completed else { return outcome.memoryStatus + " · " + duration }
+            let change = delta.map {
+                ($0 < 0 ? "空闲内存净减 " : "空闲内存净增 ") + DiskFormatter.format(bytes: abs($0))
+            } ?? "内存变化未知"
+            return change + "\n" + outcome.memoryStatus + " · " + duration
+        }
+    }
+
+    static func performMemory(sample: () -> Int64? = SystemSampler.freeMemoryBytes,
+                              run: (Command) -> Outcome = execute) -> MemoryReport {
+        let start = ContinuousClock.now
+        let before = sample()
+        let outcome = run(.memory)
+        let after = sample()
+        let delta = before.flatMap { startBytes in after.map { $0 - startBytes } }
+        return MemoryReport(outcome: outcome, delta: delta, seconds: elapsedSeconds(since: start))
+    }
+
+    private static func elapsedSeconds(since start: ContinuousClock.Instant) -> TimeInterval {
+        let elapsed = start.duration(to: .now).components
+        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
 
     struct Report {
         let delta: Int64?
@@ -44,21 +84,14 @@ enum SpaceCleanup {
 
         var status: String {
             let disk = files.failed > 0 || thumbnails != .completed ? "磁盘部分未清理" : "磁盘清理完成"
-            let ram: String
-            switch memory {
-            case .completed: ram = "内存已清理"
-            case .cancelled: ram = "内存已取消"
-            case .failed: ram = "内存清理失败"
-            }
-            return disk + " · " + ram
+            return disk + " · " + memory.memoryStatus
         }
     }
 
     static func perform(cleanFiles: () -> DisposableFiles.Tally = DisposableFiles.clean,
                         sample: () -> DiskSample? = { DiskSpaceReader.read(at: Date()) },
                         run: (Command) -> Outcome = execute) -> Report {
-        let clock = ContinuousClock()
-        let start = clock.now
+        let start = ContinuousClock.now
         let before = sample()
         let files = cleanFiles()
         let thumbnails = run(.thumbnails)
@@ -70,8 +103,7 @@ enum SpaceCleanup {
             delta = nil
         }
         let memory = run(.memory)
-        let elapsed = start.duration(to: clock.now).components
-        return Report(delta: delta, seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
+        return Report(delta: delta, seconds: elapsedSeconds(since: start),
                       files: files, thumbnails: thumbnails, memory: memory)
     }
 
