@@ -1,9 +1,6 @@
 import Foundation
 
-/// Only fixed system commands are accepted. The thumbnail reset runs as the current user.
 enum SpaceCleanup {
-    enum Command { case thumbnails, memory }
-
     enum Outcome {
         case completed, cancelled, failed
 
@@ -32,10 +29,10 @@ enum SpaceCleanup {
     }
 
     static func performMemory(sample: () -> Int64? = SystemSampler.freeMemoryBytes,
-                              run: (Command) -> Outcome = execute) -> MemoryReport {
+                              run: () -> Outcome = MemoryAuthorizationSession.shared.purge) -> MemoryReport {
         let start = ContinuousClock.now
         let before = sample()
-        let outcome = run(.memory)
+        let outcome = run()
         let after = sample()
         let delta = before.flatMap { startBytes in after.map { $0 - startBytes } }
         return MemoryReport(outcome: outcome, delta: delta, seconds: elapsedSeconds(since: start))
@@ -46,31 +43,38 @@ enum SpaceCleanup {
         return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
     }
 
-    struct Report {
-        let delta: Int64?
-        let seconds: TimeInterval
-        let files: DisposableFiles.Tally
-        let thumbnails: Outcome
-
-        var amountAndTime: String {
-            let space = delta.map {
-                ($0 < 0 ? "磁盘净减 " : "磁盘净增 ") + DiskFormatter.format(bytes: abs($0))
-            } ?? "空间变化未知"
-            return space + String(format: " · %.1f 秒", seconds)
-        }
+    enum DiskOutcome {
+        case completed, moleMissing, failed
 
         var status: String {
-            files.failed > 0 || thumbnails != .completed ? "磁盘部分未清理" : "磁盘清理完成"
+            switch self {
+            case .completed: "磁盘清理完成"
+            case .moleMissing: "未找到 Mole，请先安装"
+            case .failed: "Mole 清理失败"
+            }
         }
     }
 
-    static func perform(cleanFiles: () -> DisposableFiles.Tally = DisposableFiles.clean,
-                        sample: () -> DiskSample? = { DiskSpaceReader.read(at: Date()) },
-                        run: (Command) -> Outcome = execute) -> Report {
+    struct Report {
+        let delta: Int64?
+        let seconds: TimeInterval
+        let outcome: DiskOutcome
+
+        var summary: String {
+            let duration = String(format: "%.1f 秒", seconds)
+            guard outcome != .moleMissing else { return outcome.status + " · " + duration }
+            let space = delta.map {
+                ($0 < 0 ? "磁盘净减 " : "磁盘净增 ") + DiskFormatter.format(bytes: abs($0))
+            } ?? "空间变化未知"
+            return space + " · " + duration + "\n" + outcome.status
+        }
+    }
+
+    static func perform(sample: () -> DiskSample? = { DiskSpaceReader.read(at: Date()) },
+                        run: () -> DiskOutcome = { runMole() }) -> Report {
         let start = ContinuousClock.now
         let before = sample()
-        let files = cleanFiles()
-        let thumbnails = run(.thumbnails)
+        let outcome = run()
         let after = sample()
         let delta: Int64?
         if let before, let after, before.volumeID == after.volumeID {
@@ -78,15 +82,27 @@ enum SpaceCleanup {
         } else {
             delta = nil
         }
-        return Report(delta: delta, seconds: elapsedSeconds(since: start),
-                      files: files, thumbnails: thumbnails)
+        return Report(delta: delta, seconds: elapsedSeconds(since: start), outcome: outcome)
     }
 
-    private static func execute(_ command: Command) -> Outcome {
-        if command == .memory { return MemoryAuthorizationSession.shared.purge() }
+    static func runMole(candidates: [String] = [
+        "/opt/homebrew/bin/mole", "/usr/local/bin/mole",
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/mole").path
+    ]) -> DiskOutcome {
+        guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            return .moleMissing
+        }
+        let executable = URL(fileURLWithPath: path)
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        task.arguments = ["-r", "cache"]
+        task.executableURL = executable
+        task.arguments = ["clean"]
+        task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        // GUI apps usually start with only the system PATH. Mole also invokes Homebrew tools.
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = [executable.deletingLastPathComponent().path, "/opt/homebrew/bin",
+                               "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
+        task.environment = environment
+        task.standardInput = FileHandle.nullDevice
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         do { try task.run() } catch { return .failed }

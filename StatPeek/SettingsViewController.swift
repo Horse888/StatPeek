@@ -224,8 +224,8 @@ final class SettingsViewController: NSViewController {
                 card.cleanupStatus.toolTip = "空闲内存按操作前后两次采样计算，耗时包含系统授权。"
             } else {
                 let report = await runCleanup()
-                card.cleanupStatus.stringValue = report.amountAndTime + "\n" + report.status
-                card.cleanupStatus.toolTip = "磁盘净变化按清理前后可用空间计算。移除 \(report.files.removed) 个文件。"
+                card.cleanupStatus.stringValue = report.summary
+                card.cleanupStatus.toolTip = "磁盘净变化按 Mole 清理前后同一卷的可用空间计算。"
             }
             card.cleanupStatus.setAccessibilityHelp(card.cleanupStatus.toolTip)
             for card in cards.values { card.setCleanupEnabled(true) }
@@ -360,7 +360,7 @@ private final class MetricCardView: DashboardCardView {
             button.imagePosition = .imageLeading
             button.imageScaling = .scaleProportionallyDown
             button.frame = NSRect(x: 14, y: 8, width: 84, height: 27)
-            button.toolTip = metric == .memory ? "授权回收文件缓存占用的内存" : "清理系统缓存、过期日志和临时文件"
+            button.toolTip = metric == .memory ? "授权回收文件缓存占用的内存" : "直接运行 Mole 清理磁盘，沿用你的 Mole 保护名单"
             button.setAccessibilityLabel(metric == .disk ? "一键清理磁盘空间" : "一键清理内存")
             button.setAccessibilityHelp(button.toolTip)
             button.setAccessibilityIdentifier(metric == .disk ? "space-cleanup" : "memory-cleanup")

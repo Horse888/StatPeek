@@ -27,13 +27,11 @@
 		555A68CE7543331ED9FFA959 /* StatusStripRenderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C8ED9BD8612CDCB73899397 /* StatusStripRenderingTests.swift */; };
 		568A7916D99820D4B347948A /* DiskHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5B5B08DD09C8E43512239F /* DiskHistoryTests.swift */; };
 		5F0328C4BFE82FD2E4A95412 /* Metrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39C8B3C0CA4BEDA467302EFF /* Metrics.swift */; };
-		65CB8267DAD2F0D0F5C9E779 /* DisposableFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FC2BFC0AB005B24CD81B56 /* DisposableFiles.swift */; };
 		6AB40EC47EDE2C56E6F74BBA /* Charts.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2575D6FDEC2236B9E18BE03F /* Charts.framework */; };
 		6B33D78FC405C7D25B5D5736 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A47D176D2605281285B966D2 /* IOKit.framework */; };
 		6D8B49C550A4BF47EBC40D2C /* DiskHistoryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96900E040F12D6F67BE7F01A /* DiskHistoryViewController.swift */; };
 		6FFB1D32E2E38D7777DB0791 /* StatusBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88811A181DE61639A06B5176 /* StatusBarController.swift */; };
 		705ACAE03B92EF0114B9FF49 /* ModuleSymbolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9819FBF4274EAB7E70C6797F /* ModuleSymbolView.swift */; };
-		73852913638F23B0974F68C9 /* DisposableFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FC2BFC0AB005B24CD81B56 /* DisposableFiles.swift */; };
 		76F60D225E652FCD0B4CD0AD /* PresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D12301FD047A7AF74DC7C3 /* PresentationTests.swift */; };
 		779CB14E8565FF7342BF414F /* StatPeekTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEEFE6286F25CE5FD679FA24 /* StatPeekTests.swift */; };
 		7C6764E096FCF7C58273CD8B /* DiskRecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2514D72B2626DF5FBC1EE47D /* DiskRecordingController.swift */; };
@@ -74,7 +72,6 @@
 		5DF977832BE116A2F0B5F6B0 /* StatusStripLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripLayout.swift; sourceTree = "<group>"; };
 		5E983AC4CDEA3CA5600ADA70 /* StatPeekTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StatPeekTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		628C413274D2CDDCBC313E1C /* StatusStripText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripText.swift; sourceTree = "<group>"; };
-		66FC2BFC0AB005B24CD81B56 /* DisposableFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisposableFiles.swift; sourceTree = "<group>"; };
 		6EE572E265312F47A5C974CD /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = System/Library/Frameworks/AppKit.framework; sourceTree = SDKROOT; };
 		7487870B95D0E5DFBB501822 /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
 		84D12301FD047A7AF74DC7C3 /* PresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationTests.swift; sourceTree = "<group>"; };
@@ -181,7 +178,6 @@
 				A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */,
 				96900E040F12D6F67BE7F01A /* DiskHistoryViewController.swift */,
 				2514D72B2626DF5FBC1EE47D /* DiskRecordingController.swift */,
-				66FC2BFC0AB005B24CD81B56 /* DisposableFiles.swift */,
 				04CE439434C307BD64C8F720 /* GlassSurfaceView.swift */,
 				518F85A4F59D0BDCBCE23035 /* LoginItemController.swift */,
 				39C8B3C0CA4BEDA467302EFF /* Metrics.swift */,
@@ -300,7 +296,6 @@
 				F3F517AF36DA6E64C330B43E /* DiskHistoryStore.swift in Sources */,
 				568A7916D99820D4B347948A /* DiskHistoryTests.swift in Sources */,
 				7EEC50A81A5FCEAD2E3A6C6B /* DiskHistoryViewController.swift in Sources */,
-				73852913638F23B0974F68C9 /* DisposableFiles.swift in Sources */,
 				477F523A837ECD236B6C04DF /* GlassSurfaceView.swift in Sources */,
 				40D1B23E014095B8CD3E7F7F /* LoginItemController.swift in Sources */,
 				9E9AD4DAF41B9A9A57456FBA /* MetricSelection.swift in Sources */,
@@ -327,7 +322,6 @@
 				C128A0F7A3B2E500D5D2645A /* DiskHistoryStore.swift in Sources */,
 				6D8B49C550A4BF47EBC40D2C /* DiskHistoryViewController.swift in Sources */,
 				7C6764E096FCF7C58273CD8B /* DiskRecordingController.swift in Sources */,
-				65CB8267DAD2F0D0F5C9E779 /* DisposableFiles.swift in Sources */,
 				A18E1D33121E0A7EFFF144EA /* GlassSurfaceView.swift in Sources */,
 				AD4B8FB3388A8F7C8A44DEF5 /* LoginItemController.swift in Sources */,
 				91CB1DD5E6A819BB1A7E3D10 /* MetricSelection.swift in Sources */,
@@ -455,7 +449,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 41;
+				CURRENT_PROJECT_VERSION = 42;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -523,7 +517,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 41;
+				CURRENT_PROJECT_VERSION = 42;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

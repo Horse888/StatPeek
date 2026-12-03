@@ -2,67 +2,29 @@ import AppKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
-    func testDiskCleanupRunsWithoutRequestingMemoryAuthorization() {
-        var commands = [SpaceCleanup.Command]()
+    func testMoleCleanupUsesOneNoninteractiveCleanAndReportsMeasuredDelta() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mole = dir.appendingPathComponent("mole")
+        try """
+            #!/bin/sh
+            [ "$#" = 1 ] && [ "$1" = clean ] && [ ! -t 0 ] && ! read -r input || exit 8
+            test -e "$0.called" && exit 9
+            touch "$0.called"
+            """.write(to: mole, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mole.path)
         var samples = [1200, 4200].makeIterator()
-        let result = SpaceCleanup.perform(cleanFiles: { .init(removed: 2, failed: 1) }, sample: {
+        let result = SpaceCleanup.perform(sample: {
             samples.next().map { DiskSample(date: Date(), availableBytes: Int64($0), volumeID: "fixture") }
-        }, run: {
-            commands.append($0)
-            return $0 == .thumbnails ? .completed : .cancelled
-        })
-        XCTAssertEqual(commands, [.thumbnails])
+        }, run: { SpaceCleanup.runMole(candidates: [mole.path]) })
+        XCTAssertEqual(result.outcome, .completed)
         XCTAssertEqual(result.delta, 3000)
-        XCTAssertTrue(result.amountAndTime.hasPrefix("磁盘净增 3.0K · "))
-        XCTAssertEqual(result.status, "磁盘部分未清理")
-        XCTAssertNil(SpaceCleanup.perform(cleanFiles: { .init() }, sample: { nil }, run: { _ in .failed }).delta)
-    }
-
-    func testCleanupAcrossBatchesKeepsReadAndEventOnlyDescriptors() throws {
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
-        let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: root) }
-        for index in 0..<70 {
-            try Data([1]).write(to: root.appendingPathComponent("entry-\(index).tmp"))
-        }
-        let watched = root.appendingPathComponent("entry-18.tmp")
-        let descriptor = open(watched.path, O_EVTONLY | O_CLOEXEC)
-        XCTAssertGreaterThanOrEqual(descriptor, 0)
-        defer { close(descriptor) }
-        let read = root.appendingPathComponent("entry-48.tmp")
-        let handle = try FileHandle(forReadingFrom: read)
-        defer { try? handle.close() }
-        let tally = DisposableFiles.clean(root: root, kind: .temporary, now: Date(timeIntervalSinceNow: 31 * 86_400))
-        XCTAssertEqual(tally.removed, 68)
-        XCTAssertEqual(tally.failed, 0)
-        XCTAssertTrue(fm.fileExists(atPath: watched.path))
-        XCTAssertTrue(fm.fileExists(atPath: read.path))
-    }
-
-    func testOnlyExpiredUnusedDisposableFilesAreRemoved() throws {
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
-        let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: root) }
-        let sub = root.appendingPathComponent("book")
-        try fm.createDirectory(at: sub, withIntermediateDirectories: false)
-        // Shift the cleanup clock rather than changing file timestamps on disk.
-        let future = Date().addingTimeInterval(31 * 86_400)
-        let names = ["book/index.cshelpindex", "book/still.tmp", "stale.tmp", "open.tmp", "keep.txt",
-                     "duplicate.tmp", "crash.ips", "last.log.3.gz", "current.log"]
-        for name in names { try Data([42]).write(to: root.appendingPathComponent(name)) }
-        try fm.linkItem(at: root.appendingPathComponent("duplicate.tmp"), to: root.appendingPathComponent("hard.tmp"))
-        try fm.createSymbolicLink(at: root.appendingPathComponent("link.tmp"), withDestinationURL: root.appendingPathComponent("keep.txt"))
-        let handle = try FileHandle(forReadingFrom: root.appendingPathComponent("open.tmp"))
-        defer { try? handle.close() }
-        XCTAssertEqual(DisposableFiles.clean(root: root, kind: .temporary, now: Date()).removed, 0)
-        for kind in [DisposableFiles.Kind.temporary, .helpIndex, .diagnostic, .rotatedLog] {
-            XCTAssertEqual(DisposableFiles.clean(root: root, kind: kind, now: future).removed, 1)
-        }
-        for name in ["open.tmp", "book/still.tmp", "duplicate.tmp", "hard.tmp", "link.tmp", "keep.txt", "current.log"] {
-            XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(name).path), name)
-        }
+        XCTAssertTrue(result.summary.hasPrefix("磁盘净增 3.0K"))
+        XCTAssertEqual(SpaceCleanup.runMole(candidates: [mole.path]), .failed)
+        let missing = SpaceCleanup.perform(sample: { nil }, run: { SpaceCleanup.runMole(candidates: []) })
+        XCTAssertNil(missing.delta)
+        XCTAssertTrue(missing.summary.contains("未找到 Mole"))
     }
 
     @MainActor
@@ -72,7 +34,7 @@ final class DashboardTests: XCTestCase {
         calls.assertForOverFulfill = true
         settings.runCleanup = {
             calls.fulfill()
-            return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, files: .init(), thumbnails: .completed)
+            return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, outcome: .completed)
         }
         let views = descendants(settings.view)
         let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
@@ -91,13 +53,10 @@ final class DashboardTests: XCTestCase {
     @MainActor
     func testMemoryButtonRunsOnlyMemoryCleanupAndLocksBothActions() async throws {
         let settings = SettingsViewController()
-        settings.runCleanup = { XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, files: .init(), thumbnails: .failed) }
+        settings.runCleanup = { XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, outcome: .failed) }
         settings.runMemoryCleanup = {
             var samples = [Int64(100_000_000), 300_000_000].makeIterator()
-            return SpaceCleanup.performMemory(sample: { samples.next() }, run: { command in
-                XCTAssertEqual(command, .memory)
-                return .completed
-            })
+            return SpaceCleanup.performMemory(sample: { samples.next() }, run: { .completed })
         }
         let views = descendants(settings.view)
         let memory = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "memory-cleanup" } as? NSButton)
@@ -112,7 +71,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(status.stringValue.hasPrefix("空闲内存净增 200.0M\n内存已清理"))
         assertLabelsFit(in: settings.view)
         for outcome in [SpaceCleanup.Outcome.cancelled, .failed] {
-            let report = SpaceCleanup.performMemory(sample: { nil }, run: { _ in outcome })
+            let report = SpaceCleanup.performMemory(sample: { nil }, run: { outcome })
             XCTAssertTrue(report.summary.hasPrefix(outcome.memoryStatus))
         }
     }
