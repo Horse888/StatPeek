@@ -403,7 +403,7 @@ private final class MetricCardView: DashboardCardView {
         if metric == .disk, let disk = snapshot.disk {
             detail.stringValue = "总容量 \(DiskFormatter.format(bytes: disk.totalBytes)) · 已用 \(DiskFormatter.format(bytes: disk.usedBytes))\n剩余 \(DiskFormatter.format(bytes: disk.availableBytes)) · 进度为已用比例"
         } else if metric == .disk { detail.stringValue = "暂时无法读取磁盘容量" }
-        else if metric == .memory { detail.stringValue = "估算使用量 · 不含可清除内存" }
+        else if metric == .memory { detail.stringValue = "已使用内存 ÷ 物理内存" }
         else if metric == .gpu { detail.stringValue = value.stringValue == "不可用" ? "驱动未提供有效使用率" : "设备使用率 · 取决于驱动支持" }
         else { detail.stringValue = value.stringValue == "采样中…" ? "正在建立两次采样之间的基准" : "两次采样之间的处理器使用率" }
         detail.toolTip = detail.stringValue

@@ -78,10 +78,9 @@ final class SystemSampler {
 
     private func memoryUsage() -> Double? {
         guard let (stats, pageSize) = Self.memoryStatistics() else { return nil }
-        return MetricMath.memoryUsage(active: UInt64(stats.active_count),
-                                      wired: UInt64(stats.wire_count),
-                                      compressed: UInt64(stats.compressor_page_count),
-                                      purgeable: UInt64(stats.purgeable_count),
+        return MetricMath.memoryUsage(free: UInt64(stats.free_count),
+                                      speculative: UInt64(stats.speculative_count),
+                                      fileBacked: UInt64(stats.external_page_count),
                                       pageSize: UInt64(pageSize),
                                       physical: ProcessInfo.processInfo.physicalMemory)
     }

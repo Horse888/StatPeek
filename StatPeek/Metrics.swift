@@ -131,11 +131,16 @@ struct CPUTicks {
 }
 
 enum MetricMath {
-    static func memoryUsage(active: UInt64, wired: UInt64, compressed: UInt64,
-                            purgeable: UInt64, pageSize: UInt64, physical: UInt64) -> Double? {
-        guard physical > 0, pageSize > 0 else { return nil }
-        let pages = Double(active) + Double(wired) + Double(compressed) - Double(purgeable)
-        return min(100, max(0, pages * Double(pageSize) / Double(physical) * 100))
+    static func memoryUsage(free: UInt64, speculative: UInt64, fileBacked: UInt64,
+                            pageSize: UInt64, physical: UInt64) -> Double? {
+        // Speculative file reads are counted in both free_count and external_page_count.
+        // Exclude their overlap once. Active pages alone omit inactive anonymous memory.
+        guard pageSize > 0, physical > 0, speculative <= free, speculative <= fileBacked else { return nil }
+        let freeOnly = free - speculative
+        let pages = physical / pageSize
+        guard freeOnly <= pages, fileBacked <= pages - freeOnly else { return nil }
+        let used = physical - (freeOnly + fileBacked) * pageSize
+        return Double(used) / Double(physical) * 100
     }
 
     static func gpuUsage(from values: [Double]) -> Double? {

@@ -25,16 +25,26 @@ final class StatPeekTests: XCTestCase {
         XCTAssertNil(ticks.utilization(since: ticks))
     }
 
-    func testMemoryFormulaAndBounds() throws {
-        XCTAssertEqual(try XCTUnwrap(MetricMath.memoryUsage(active: 30, wired: 20, compressed: 10,
-                                                          purgeable: 10, pageSize: 4096, physical: 409600)),
-                       50, accuracy: 0.001)
-        XCTAssertEqual(MetricMath.memoryUsage(active: 0, wired: 0, compressed: 0,
-                                              purgeable: 10, pageSize: 4096, physical: 409600), 0)
-        XCTAssertEqual(MetricMath.memoryUsage(active: 200, wired: 0, compressed: 0,
-                                              purgeable: 0, pageSize: 4096, physical: 409600), 100)
-        XCTAssertNil(MetricMath.memoryUsage(active: 0, wired: 0, compressed: 0,
-                                            purgeable: 0, pageSize: 4096, physical: 0))
+    func testMemoryUsageDeduplicatesSpeculativeFilePages() throws {
+        // 20 free and 35 file-backed pages overlap by 5. Half of RAM is in use.
+        let percent = try XCTUnwrap(MetricMath.memoryUsage(free: 20, speculative: 5, fileBacked: 35,
+                                                          pageSize: 4096, physical: 409_600))
+        XCTAssertEqual(percent, 50, accuracy: 0.001)
+        XCTAssertEqual(MetricMath.memoryUsage(free: 20, speculative: 0, fileBacked: 35,
+                                              pageSize: 4096, physical: 409_600), 45)
+        XCTAssertEqual(MetricMath.memoryUsage(free: 0, speculative: 0, fileBacked: 0,
+                                              pageSize: 16_384, physical: 16_384), 100)
+        XCTAssertEqual(MetricMath.memoryUsage(free: 1, speculative: 1, fileBacked: 1,
+                                              pageSize: 16_384, physical: 16_384), 0)
+    }
+
+    func testMemoryUsageRejectsInvalidCountersWithoutOverflow() {
+        XCTAssertNil(MetricMath.memoryUsage(free: 1, speculative: 2, fileBacked: 10, pageSize: 1, physical: 100))
+        XCTAssertNil(MetricMath.memoryUsage(free: 10, speculative: 2, fileBacked: 1, pageSize: 1, physical: 100))
+        XCTAssertNil(MetricMath.memoryUsage(free: 90, speculative: 0, fileBacked: 11, pageSize: 1, physical: 100))
+        XCTAssertNil(MetricMath.memoryUsage(free: .max, speculative: 0, fileBacked: .max, pageSize: 1, physical: .max))
+        XCTAssertNil(MetricMath.memoryUsage(free: 0, speculative: 0, fileBacked: 0, pageSize: 0, physical: 100))
+        XCTAssertNil(MetricMath.memoryUsage(free: 0, speculative: 0, fileBacked: 0, pageSize: 1, physical: 0))
     }
 
     func testGPUUnavailableAndInvalidValuesAreNotZero() {
