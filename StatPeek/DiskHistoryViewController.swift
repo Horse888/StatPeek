@@ -150,7 +150,7 @@ private struct DiskHistoryChart: View {
     private var points: [DiskChartPoint] {
         var segment = 0
         return samples.enumerated().map { index, sample in
-            if index > 0, sample.volumeID != samples[index - 1].volumeID || sample.date <= samples[index - 1].date {
+            if index > 0, !sample.continues(samples[index - 1]) {
                 segment += 1
             }
             return DiskChartPoint(sample: sample, segment: segment)

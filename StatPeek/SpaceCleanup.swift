@@ -77,7 +77,7 @@ enum SpaceCleanup {
         let outcome = run()
         let after = sample()
         let delta: Int64?
-        if let before, let after, before.volumeID == after.volumeID {
+        if let before, let after, before.isComparable(to: after) {
             delta = after.availableBytes - before.availableBytes
         } else {
             delta = nil

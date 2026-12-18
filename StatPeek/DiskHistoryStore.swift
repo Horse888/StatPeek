@@ -25,9 +25,14 @@ final class DiskHistoryStore {
                 id INTEGER PRIMARY KEY,
                 sampled_at REAL NOT NULL,
                 available_bytes INTEGER NOT NULL CHECK(available_bytes >= 0),
-                volume_id TEXT NOT NULL CHECK(length(volume_id) > 0)
+                volume_id TEXT NOT NULL CHECK(length(volume_id) > 0),
+                basis INTEGER NOT NULL DEFAULT 0
             )
             """)
+        // Existing rows were recorded as free space. Keep the original bytes and volume IDs.
+        if sqlite3_table_column_metadata(database, nil, "disk_samples", "basis", nil, nil, nil, nil, nil) != SQLITE_OK {
+            try execute("ALTER TABLE disk_samples ADD COLUMN basis INTEGER NOT NULL DEFAULT 0")
+        }
         try execute("CREATE INDEX IF NOT EXISTS disk_sample_time ON disk_samples(sampled_at)")
     }
 
@@ -37,11 +42,12 @@ final class DiskHistoryStore {
     func append(_ sample: DiskSample) throws -> DiskSample {
         guard sample.availableBytes >= 0, !sample.volumeID.isEmpty,
               sample.date.timeIntervalSince1970.isFinite else { throw DiskHistoryError.invalidSample }
-        let statement = try prepare("INSERT INTO disk_samples(sampled_at, available_bytes, volume_id) VALUES (?, ?, ?)")
+        let statement = try prepare("INSERT INTO disk_samples(sampled_at, available_bytes, volume_id, basis) VALUES (?, ?, ?, ?)")
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_double(statement, 1, sample.date.timeIntervalSince1970)
         sqlite3_bind_int64(statement, 2, sample.availableBytes)
         sqlite3_bind_text(statement, 3, sample.volumeID, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        sqlite3_bind_int(statement, 4, sample.basis.rawValue)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw failure() }
         var saved = sample
         saved.id = sqlite3_last_insert_rowid(database)
@@ -49,11 +55,11 @@ final class DiskHistoryStore {
     }
 
     func latestSamples() throws -> [DiskSample] {
-        try read("SELECT id, sampled_at, available_bytes, volume_id FROM disk_samples ORDER BY id DESC LIMIT 2").reversed()
+        try read("SELECT id, sampled_at, available_bytes, volume_id, basis FROM disk_samples ORDER BY id DESC LIMIT 2").reversed()
     }
 
     func samples(since date: Date?) throws -> [DiskSample] {
-        try read("SELECT id, sampled_at, available_bytes, volume_id FROM disk_samples "
+        try read("SELECT id, sampled_at, available_bytes, volume_id, basis FROM disk_samples "
                  + (date == nil ? "" : "WHERE sampled_at >= ? ") + "ORDER BY id", since: date)
     }
 
@@ -72,11 +78,13 @@ final class DiskHistoryStore {
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                guard let volume = sqlite3_column_text(statement, 3) else { throw DiskHistoryError.invalidSample }
+                guard let volume = sqlite3_column_text(statement, 3),
+                      let basis = DiskSample.Basis(rawValue: sqlite3_column_int(statement, 4))
+                else { throw DiskHistoryError.invalidSample }
                 samples.append(DiskSample(id: sqlite3_column_int64(statement, 0),
                                           date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
                                           availableBytes: sqlite3_column_int64(statement, 2),
-                                          volumeID: String(cString: volume)))
+                                          volumeID: String(cString: volume), basis: basis))
             case SQLITE_DONE: return samples
             default: throw failure()
             }

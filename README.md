@@ -56,7 +56,7 @@ xcodegen generate
 | --- | --- |
 | Product / Target / Scheme | StatPeek |
 | Bundle identifier | com.zyapps.StatPeek |
-| Version / Build | 0.3.9 / 42 |
+| Version / Build | 0.3.9 / 43 |
 | Category | Utilities |
 | Minimum macOS | 13.0 |
 | App icon | 10 个标准 macOS AppIcon 资源尺寸 |
@@ -66,7 +66,7 @@ xcodegen generate
 
 ## 指标口径
 
-- **磁盘**：用户主目录所在卷的可用容量，十进制单位；APFS 共享容器可能与其他工具的口径不同。
+- **磁盘**：用户主目录所在卷的可用容量，按 1000 进位（1G = 10 亿字节）。与访达一样计入系统预计可回收的空间，系统无法提供有效估计时显示空闲空间。采样时间和取整精度会影响末位。切换统计方式时保留原始历史，重新建立比较基准。
 - **CPU**：Mach 系统 ticks 的两次差值，总体为 0–100%，不是单个进程的百分比。
 - **内存**：活跃页 + wired 页 + compressor 页 − purgeable 页，占物理内存的比例；明确标为估算，不声称与活动监视器完全一致。
 - **GPU**：驱动提供的 `IOAccelerator / PerformanceStatistics / Device Utilization %`；多 GPU 取可读设备的最高值。字段缺失时浮层显示「不可用」，状态栏显示 `—`。该字段的跨驱动稳定性没有保证。

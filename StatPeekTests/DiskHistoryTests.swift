@@ -1,9 +1,65 @@
 import AppKit
 import Foundation
+import SQLite3
 import XCTest
 
 final class DiskHistoryTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
+
+    func testAvailableSpaceIncludesReclaimableBytesOnlyOnce() throws {
+        let value = try XCTUnwrap(DiskSpaceReader.availableSpace(important: 108_900_000_000,
+                                                                free: 102_500_000_000, total: 494_300_000_000))
+        XCTAssertEqual(value.basis, .importantUsage)
+        XCTAssertEqual(DiskFormatter.format(bytes: value.bytes), "108.9G")
+        let capacity = try XCTUnwrap(DiskCapacity(totalBytes: 494_300_000_000, availableBytes: value.bytes))
+        XCTAssertEqual(capacity.usedBytes, 385_400_000_000)
+        XCTAssertEqual(MetricMath.percentage(capacity.usedPercentage), "78.0%")
+    }
+
+    func testSpaceFallbackAndMissingTotal() {
+        for invalid: Int64? in [nil, -1, 101] {
+            let result = DiskSpaceReader.availableSpace(important: invalid, free: 50, total: 100)
+            XCTAssertEqual(result?.bytes, 50)
+            XCTAssertEqual(result?.basis, .free)
+        }
+        XCTAssertNil(DiskSpaceReader.availableSpace(important: nil, free: -1, total: nil))
+        XCTAssertNil(DiskSpaceReader.availableSpace(important: -1, free: 101, total: 100))
+        XCTAssertEqual(DiskSpaceReader.availableSpace(important: 80, free: nil, total: nil)?.bytes, 80)
+        XCTAssertEqual(DiskSpaceReader.availableSpace(important: 0, free: 0, total: 100)?.basis, .importantUsage)
+    }
+
+    func testLegacyFreeSpaceHistorySurvivesUpgradeWithoutFalseGain() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("history.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE disk_samples(id INTEGER PRIMARY KEY, sampled_at REAL, available_bytes INTEGER, volume_id TEXT);
+            INSERT INTO disk_samples VALUES (1, 1700000000, 10000000000, 'A');
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let old = DiskSample(id: 1, date: start, availableBytes: 10_000_000_000, volumeID: "A")
+        let new = DiskSample(id: 2, date: start.addingTimeInterval(300), availableBytes: 12_000_000_000,
+                             volumeID: "A", basis: .importantUsage)
+        do {
+            let store = try DiskHistoryStore(url: url)
+            XCTAssertEqual(try store.latestSamples(), [old])
+            try store.append(new)
+        }
+        let reopened = try DiskHistoryStore(url: url)
+        XCTAssertEqual(try reopened.samples(since: nil), [old, new])
+        XCTAssertEqual(try reopened.latestSamples(), [old, new])
+        let comparison = DiskComparison(latest: new, previous: old)
+        XCTAssertNil(comparison.deltaBytes)
+        XCTAssertTrue(comparison.summary.contains("重新建立基准"))
+        var samples = [old, new].makeIterator()
+        XCTAssertNil(SpaceCleanup.perform(sample: { samples.next() }, run: { .completed }).delta)
+        let next = DiskSample(date: start.addingTimeInterval(600), availableBytes: 13_000_000_000,
+                              volumeID: "A", basis: .importantUsage)
+        XCTAssertEqual(DiskComparison(latest: next, previous: new).summary, "剩余空间增加 1.0G")
+    }
 
     func testFirstBaselineAndExactFiveMinuteBoundary() throws {
         try withStore { store in
@@ -145,6 +201,7 @@ final class DiskHistoryTests: XCTestCase {
             DiskSample(id: Int64(index + 1), date: start.addingTimeInterval(Double(index) * 300),
                        availableBytes: 100, volumeID: index < 700 ? "A" : "B")
         }
+        rows[515].basis = .importantUsage
         rows[111] = DiskSample(id: 112, date: rows[111].date, availableBytes: 900, volumeID: "A")
         rows[222] = DiskSample(id: 223, date: rows[222].date, availableBytes: 1, volumeID: "A")
         let chart = DiskChartSampling.reduce(rows)
@@ -152,6 +209,9 @@ final class DiskHistoryTests: XCTestCase {
         XCTAssertEqual(chart.last, rows.last)
         XCTAssertTrue(chart.contains(rows[111]))
         XCTAssertTrue(chart.contains(rows[222]))
+        XCTAssertTrue(chart.contains(rows[514]))
+        XCTAssertTrue(chart.contains(rows[515]))
+        XCTAssertTrue(chart.contains(rows[516]))
         XCTAssertTrue(chart.contains(rows[699]))
         XCTAssertTrue(chart.contains(rows[700]))
         XCTAssertLessThanOrEqual(chart.count, 242)

@@ -5,28 +5,59 @@ struct DiskSample: Equatable, Identifiable {
     let date: Date
     let availableBytes: Int64
     let volumeID: String
+
+    enum Basis: Int32 {
+        case free = 0
+        case importantUsage = 1
+    }
+    var basis: Basis = .free
+
+    func isComparable(to other: DiskSample) -> Bool {
+        volumeID == other.volumeID && basis == other.basis
+    }
+
+    func continues(_ previous: DiskSample) -> Bool {
+        isComparable(to: previous) && date > previous.date
+    }
 }
 
 enum DiskSpaceReader {
     static func read(at date: Date) -> DiskSample? {
-        // History only requires a valid remaining-space reading and volume identity.
-        // Missing total capacity must not interrupt the existing recording schedule.
-        guard let values = resourceValues(), let available = values.volumeAvailableCapacity, available >= 0,
-              let volume = values.volumeUUIDString ?? values.volume?.path else { return nil }
-        return DiskSample(date: date, availableBytes: Int64(available), volumeID: volume)
+        reading(at: date)?.sample
     }
 
     static func snapshot() -> (capacity: DiskCapacity, volumeID: String)? {
-        guard let values = resourceValues(),
-              let total = values.volumeTotalCapacity, let available = values.volumeAvailableCapacity,
-              let capacity = DiskCapacity(totalBytes: Int64(total), availableBytes: Int64(available)),
-              let volume = values.volumeUUIDString ?? values.volume?.path else { return nil }
-        return (capacity, volume)
+        guard let reading = reading(at: Date()), let total = reading.totalBytes,
+              let capacity = DiskCapacity(totalBytes: total, availableBytes: reading.sample.availableBytes)
+        else { return nil }
+        return (capacity, reading.sample.volumeID)
     }
 
-    private static func resourceValues() -> URLResourceValues? {
-        try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(
-            forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeUUIDStringKey, .volumeURLKey])
+    private static func reading(at date: Date) -> (sample: DiskSample, totalBytes: Int64?)? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let keys: Set<URLResourceKey> = [.volumeTotalCapacityKey, .volumeAvailableCapacityKey,
+                                         .volumeUUIDStringKey, .volumeURLKey]
+        guard let values = (try? home.resourceValues(forKeys: keys.union([.volumeAvailableCapacityForImportantUsageKey])))
+                ?? (try? home.resourceValues(forKeys: keys)),
+              let volume = values.volumeUUIDString ?? values.volume?.path else { return nil }
+        let total = values.volumeTotalCapacity.map(Int64.init)
+        guard let available = availableSpace(important: values.volumeAvailableCapacityForImportantUsage,
+                                             free: values.volumeAvailableCapacity.map(Int64.init), total: total)
+        else { return nil }
+        return (DiskSample(date: date, availableBytes: available.bytes, volumeID: volume, basis: available.basis), total)
+    }
+
+    static func availableSpace(important: Int64?, free: Int64?, total: Int64?) -> (bytes: Int64, basis: DiskSample.Basis)? {
+        // History can still record space when total capacity is unknown.
+        func valid(_ bytes: Int64) -> Bool {
+            guard bytes >= 0 else { return false }
+            guard let total, total > 0 else { return true }
+            return bytes <= total
+        }
+        // Finder's available figure already includes the free bytes plus expected reclamation.
+        if let important, valid(important) { return (important, .importantUsage) }
+        if let free, valid(free) { return (free, .free) }
+        return nil
     }
 }
 
@@ -35,13 +66,14 @@ struct DiskComparison {
     let previous: DiskSample?
 
     var deltaBytes: Int64? {
-        guard let previous, previous.volumeID == latest.volumeID, latest.date > previous.date else { return nil }
+        guard let previous, latest.continues(previous) else { return nil }
         return latest.availableBytes - previous.availableBytes
     }
 
     var summary: String {
         guard let previous else { return "首次记录，已建立比较基准" }
         guard previous.volumeID == latest.volumeID else { return "磁盘卷已更换，重新建立基准" }
+        guard previous.basis == latest.basis else { return "统计方式已变更，重新建立基准" }
         guard let delta = deltaBytes else { return "记录时间已调整，重新建立基准" }
         if delta == 0 { return "剩余空间未变化（0.0G）" }
         let amount = Double(delta.magnitude) / 1_000_000_000
@@ -117,7 +149,7 @@ enum DiskChartSampling {
             if let high = range.max(by: { samples[$0].availableBytes < samples[$1].availableBytes }) { indices.insert(high) }
         }
         for index in 1..<samples.count {
-            if samples[index].volumeID != samples[index - 1].volumeID || samples[index].date <= samples[index - 1].date {
+            if !samples[index].continues(samples[index - 1]) {
                 indices.insert(index - 1)
                 indices.insert(index)
             }

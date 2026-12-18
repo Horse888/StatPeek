@@ -109,6 +109,9 @@ final class StatPeekTests: XCTestCase {
     }
 
     func testDiskFormatUsesOneDecimalAndSingleLetterUnits() {
+        XCTAssertEqual(DiskFormatter.format(bytes: 1_000_000_000), "1.0G")
+        XCTAssertEqual(DiskFormatter.format(bytes: 1_073_741_824), "1.1G")
+        XCTAssertEqual(DiskFormatter.format(bytes: 1_000_000_000_000), "1.0T")
         XCTAssertEqual(DiskFormatter.format(bytes: 320_840_000_000), "320.8G")
         XCTAssertEqual(DiskFormatter.format(bytes: 1_260_000_000_000), "1.3T")
         XCTAssertEqual(DiskFormatter.format(bytes: 1_200_000), "1.2M")
