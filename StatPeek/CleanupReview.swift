@@ -45,7 +45,8 @@ final class CleanupReview: NSViewController {
     private(set) var plan: DiskCleanup.Plan?
     private var scanning = false
     private var failure: String?
-    private var external = false
+    private(set) var external = false
+    private var externalPending: Bool { external && plan?.includesExternal == false }
     private var selected = IndexSet()
     private var confirming = false
     private var page = 0
@@ -170,7 +171,7 @@ final class CleanupReview: NSViewController {
             failure != nil ? "深度扫描未完成" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
         label(headline, .init(x: 18, y: 466, width: 212, height: 26), 17, .semibold)
         if !confirming {
-            button(scanning ? "停止扫描" : "Mole 深度扫描", scanning ? "stop.circle" : "sparkle.magnifyingglass",
+            button(scanning ? "停止扫描" : external ? "同时扫描两盘" : "深扫内置盘", scanning ? "stop.circle" : "sparkle.magnifyingglass",
                    "mole-preview", #selector(deepScan), 258, 462, 158)
         }
         let volumes = NSSegmentedControl(labels: ["内置盘", "外接盘"], trackingMode: .selectOne,
@@ -183,7 +184,7 @@ final class CleanupReview: NSViewController {
             let items = plan?.items.filter { $0.volume.external == (i == 1) } ?? []
             let bytes = items.reduce(Int64.zero) { $0 + $1.bytes }
             let amount = bytes == 0 ? "0 B" : DiskFormatter.format(bytes: bytes) + "B"
-            let suffix = plan == nil ? "" : " · 可选 " + amount
+            let suffix = plan == nil ? "" : i == 1 && plan?.includesExternal == false ? " · 未扫描" : " · 可选 " + amount
             volumes.setLabel((i == 0 ? "内置盘" : "外接盘") + suffix, forSegment: i)
             volumes.setImage(NSImage(systemSymbolName: i == 0 ? "internaldrive" : "externaldrive", accessibilityDescription: nil), forSegment: i)
             volumes.setWidth(194, forSegment: i)
@@ -253,6 +254,7 @@ final class CleanupReview: NSViewController {
         if all.isEmpty {
             let message = failure ?? (scanning ? "正在只读检查缓存与项目占用。关闭详情即可停止，不会删除文件。" :
                 plan == nil ? "无法读取保护名单，已暂停清理。请检查 ~/.config/mole/whitelist。" :
+                externalPending ? "默认只扫描内置盘。点右上角「同时扫描两盘」可检查外接盘，容量分开显示。" :
                 "本轮没有此磁盘的候选文件。深度扫描仅检查已配置位置，近期变动、占用中或无法核实的文件会保留。")
             let field = NSTextField(wrappingLabelWithString: message)
             field.frame = .init(x: 22, y: 78, width: 340, height: 110)
@@ -288,8 +290,11 @@ final class CleanupReview: NSViewController {
         let approval = plan?.selecting(selected)
         confirm.isEnabled = approval != nil && !scanning
         summary.stringValue = plan?.expired == true ? "清单已过期，请重新检查" : plan == nil ? "" :
+            externalPending ? "外接盘尚未扫描" :
             selected.isEmpty && plan?.mole != nil && plan?.items.contains(where: { $0.volume.external == external }) == false
             ? "仅查看 · \(plan?.notes.filter { $0.volume.external == external }.count ?? 0) 项" :
+            selected.isEmpty && plan?.items.isEmpty == true ? "快查无候选 · 可深扫内置盘" :
+            selected.isEmpty ? "尚未勾选 · 请选择要清理的文件" :
             "已选 \(selected.count) 项 · \(approval?.amount ?? "0 B")"
     }
 

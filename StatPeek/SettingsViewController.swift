@@ -9,6 +9,7 @@ final class SettingsViewController: NSViewController {
     var cacheCare: CacheCareSchedule?
     var applicationIcon: NSImage?
     var scanDisk: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().scan() }
+    var scanBothWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan(includeExternal: true) }
     var scanWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan() }
     var runCleanup: @MainActor @Sendable (DiskCleanup.Plan) async -> SpaceCleanup.Report = { plan in
         await Task.detached(priority: .utility) {
@@ -323,19 +324,17 @@ final class SettingsViewController: NSViewController {
         self.checked = true
         card.cleanupStatus.setAccessibilityHelp(nil)
         if let result {
-            let prefix = result.partial ? "部分可查" : "待清理"
-            card.cleanupStatus.stringValue = result.partial && result.items.isEmpty ? "检查不完整" : "\(prefix) · 约 \(result.amount)"
-            if result.mole != nil && result.items.isEmpty && !result.notes.isEmpty && !result.partial {
-                card.cleanupStatus.stringValue = "可选 0 B · 查看占用"
-            }
-            let exceptions = result.items.filter(\.needsException).count
-            if exceptions > 0 {
-                let prefix = result.partial ? "部分可选" : "手动可选"
-                card.cleanupStatus.stringValue = "\(prefix) · \(result.amount)"
-                card.cleanupStatus.toolTip = "共 \(result.items.count) 项，其中 \(exceptions) 项需要本次放行。"
+            let local = result.internalItems
+            let exceptions = local.filter(\.needsException).count
+            if result.partial && local.isEmpty {
+                card.cleanupStatus.stringValue = "内置盘检查不完整"
+            } else if result.mole == nil && local.isEmpty {
+                card.cleanupStatus.stringValue = "内置盘快查无候选"
             } else {
-                card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
+                let prefix = result.partial ? "内置盘部分" : "内置盘可选"
+                card.cleanupStatus.stringValue = "\(prefix) · \(result.internalAmount)"
             }
+            card.cleanupStatus.toolTip = "内置盘共 \(local.count) 项，其中 \(exceptions) 项需手动放行。外接盘单独计算。"
         } else {
             card.cleanupStatus.stringValue = "检查失败"
             card.cleanupStatus.toolTip = failure
@@ -346,6 +345,7 @@ final class SettingsViewController: NSViewController {
     private func startMole(_ content: CleanupReview) {
         guard !busy, inspection == nil, review.isShown, review.contentViewController === content,
               let card = cards[.disk] else { return }
+        let scanWithMole = content.external ? scanBothWithMole : self.scanWithMole
         content.update(plan: nil, scanning: true)
         card.setResult("Mole 扫描中…")
         card.cleanupStatus.toolTip = nil
@@ -391,9 +391,9 @@ final class SettingsViewController: NSViewController {
 
     private func updateActions() {
         cards[.memory]?.setCleanupEnabled(!busy && inspection == nil)
-        cards[.disk]?.setCleanupEnabled(!busy && inspection == nil && plan?.items.isEmpty == false)
+        cards[.disk]?.setCleanupEnabled(!busy && inspection == nil && plan?.internalItems.isEmpty == false)
         cards[.disk]?.detailsButton?.isEnabled = !busy && inspection == nil
-        let offerMole = plan?.items.isEmpty == true
+        let offerMole = plan?.internalItems.isEmpty == true
         cards[.disk]?.cleanupButton?.isHidden = offerMole
         cards[.disk]?.moleButton?.isHidden = !offerMole
         cards[.disk]?.moleButton?.isEnabled = offerMole && !busy && inspection == nil

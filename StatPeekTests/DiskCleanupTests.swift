@@ -361,6 +361,68 @@ final class DiskCleanupTests: XCTestCase {
         }
     }
 
+    func testNestedFlutterUsesTrackedManifestAndIgnoredCacheOnly() throws {
+        try fixture { engine, _ in
+            let repo = engine.home.appendingPathComponent("Projects/team/example")
+            let config = engine.home.appendingPathComponent(".config/mole")
+            let fileName = String(repeating: "a", count: 32) + ".cache.dill.track.dill"
+            let path = "build/test_cache/build/" + fileName
+            let kernel = Data([0x90, 0xab, 0xcd, 0xef]) + Data(repeating: 2, count: 8192)
+            let modules = ["app", "flutter", "cross-platform/flutter/apps/android", "apps/untracked", "vendor"]
+            for name in modules {
+                let module = repo.appendingPathComponent(name)
+                for dir in ["test", "lib", "build/test_cache/build"] {
+                    try fm.createDirectory(at: module.appendingPathComponent(dir), withIntermediateDirectories: true)
+                }
+                try Data("name: demo".utf8).write(to: module.appendingPathComponent("pubspec.yaml"))
+            }
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            try Data("~/Projects\n".utf8).write(to: config.appendingPathComponent("purge_paths"))
+            try Data("~/Projects\n".utf8).write(to: config.appendingPathComponent("whitelist"))
+            try Data("build/\n".utf8).write(to: repo.appendingPathComponent(".gitignore"))
+            func git(_ args: [String]) throws {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                p.currentDirectoryURL = repo
+                p.arguments = ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+                               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + args
+                p.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+                try p.run()
+                p.waitUntilExit()
+                XCTAssertEqual(p.terminationStatus, 0)
+            }
+            try git(["init", "-q"])
+            try git(["add", ".gitignore", "app", "flutter", "cross-platform", "vendor"])
+            try git(["commit", "-qm", "fixture"])
+            for module in modules { try kernel.write(to: repo.appendingPathComponent(module + "/" + path)) }
+            try Data("name: edited".utf8).write(to: repo.appendingPathComponent("app/pubspec.yaml"))
+            let mole = try mockMole(engine.home, [])
+            let plan = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(Set(plan.items.map(\.base.lastPathComponent)), ["app", "flutter", "android"])
+            XCTAssertTrue(plan.items.allSatisfy { $0.needsException && !$0.volume.external })
+            XCTAssertFalse(plan.includesExternal)
+            XCTAssertEqual(plan.amount, plan.internalAmount)
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
+            let index = try XCTUnwrap(plan.items.firstIndex { $0.base.lastPathComponent == "app" })
+            let confirmed = try XCTUnwrap(plan.confirmedSelection([index]))
+            let file = repo.appendingPathComponent("app/" + path)
+            let busy = try FileHandle(forReadingFrom: file)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try busy.close()
+            XCTAssertEqual(engine.apply(confirmed, now: future) { _, name, _ in
+                XCTAssertEqual(name, fileName)
+                return 0
+            }, .completed)
+            try git(["add", "-f", "app/" + path])
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try git(["rm", "--cached", "-q", "flutter/pubspec.yaml"])
+            let updated = try engine.scan(now: future, mole: mole, includeExternal: true)
+            XCTAssertTrue(updated.includesExternal)
+            XCTAssertEqual(updated.items.map(\.base.lastPathComponent), ["android"])
+            XCTAssertEqual(try Data(contentsOf: file), kernel)
+        }
+    }
+
     func testGeneratedNameRestrictions() {
         XCTAssertFalse(DiskCleanup.Kind.bottles.matches("notes.tar.gz"))
         XCTAssertTrue(DiskCleanup.Kind.bottles.matches(String(repeating: "a", count: 64) + "--tool-1.0.arm64.bottle.tar.gz"))

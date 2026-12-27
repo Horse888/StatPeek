@@ -96,23 +96,23 @@ extension DiskCleanup {
         }
     }
 
-    private func roots() throws -> [URL] {
+    private func roots(includeExternal: Bool = true) throws -> [URL] {
         try configuration("purge_paths").prefix(32).compactMap { path in
             let url = URL(fileURLWithPath: path, isDirectory: true)
             let external = path.hasPrefix("/Volumes/") && url.pathComponents.count >= 4
             let relative = String(path.dropFirst(home.path.count + 1))
             guard !url.pathComponents.contains(where: { Self.sensitive($0) }),
                   !path.split(separator: "/").contains(".."), !path.contains("/./"),
-                  external || (path.hasPrefix(home.path + "/") &&
+                  (includeExternal && external) || (path.hasPrefix(home.path + "/") &&
                      (relative == ".codex/worktrees" || (!relative.contains("/") && !relative.hasPrefix(".")
                         && !["Library", "Applications", "Pictures", "Music", "Movies"].contains(relative)))),
-                  isPlain(path, directory: true), Volume(url).local else { return nil }
+                  isPlain(path, directory: true), Volume(url).local, includeExternal || !Volume(url).external else { return nil }
             return url
         }
     }
 
     func projectFileValid(_ kind: Kind, parent: String, name: String) -> Bool {
-        guard kind.matches(name), isPlain(home.path + "/.git", directory: true) else { return false }
+        guard kind.matches(name), kind == .flutter || isPlain(home.path + "/.git", directory: true) else { return false }
         switch kind {
         case .python:
             let source = String(name.prefix { $0 != "." }) + ".py"
@@ -178,28 +178,66 @@ extension DiskCleanup {
         }
     }
 
+    // Only probe known module layouts, never recurse through an entire repository.
+    private func flutterModules() -> [URL] {
+        var modules = ["flutter", "app"].map { home.appendingPathComponent($0, isDirectory: true) }
+        for path in ["apps", "cross-platform/flutter/apps"] {
+            modules += directories(home.appendingPathComponent(path)).prefix(32)
+        }
+        return modules.filter {
+            isPlain($0.path + "/pubspec.yaml", directory: false) &&
+            isPlain($0.path + "/" + Kind.flutter.directory, directory: true)
+        }
+    }
+
+    private func projectRepository(roots: [URL]) -> (DiskCleanup, String)? {
+        var marker = stat()
+        if lstat(home.path + "/.git", &marker) == 0 {
+            guard isPlain(home.path + "/.git", directory: true) else { return nil }
+        } else if errno != ENOENT { return nil }
+        guard let top = try? git(["rev-parse", "--show-toplevel"]),
+              top.hasSuffix("\n"), !top.dropLast().contains("\n") else { return nil }
+        let repo = URL(fileURLWithPath: String(top.dropLast()), isDirectory: true)
+        guard roots.contains(where: { repo.path == $0.path || (repo.path.hasPrefix($0.path + "/")
+                  && repo.pathComponents.count <= $0.pathComponents.count + 2) }),
+              isPlain(repo.path + "/.git", directory: true) else { return nil }
+        if repo.path == home.path { return (self, "") }
+        let owner = DiskCleanup(home: repo)
+        guard home.path.hasPrefix(repo.path + "/"), owner.flutterModules().contains(where: { $0.path == home.path }),
+              isPlain(home.path + "/lib", directory: true) else { return nil }
+        let prefix = String(home.path.dropFirst(repo.path.count + 1)) + "/"
+        let manifest = prefix + "pubspec.yaml"
+        guard (try? owner.git(["ls-files", "--cached", "-z", "--", manifest])) == manifest + "\0",
+              (try? owner.git(["ls-tree", "-z", "--name-only", "HEAD", "--", manifest])) == manifest + "\0"
+        else { return nil }
+        return (owner, prefix)
+    }
+
     // Ignore unrelated edits only for verified standalone caches. The path
     // must be absent from HEAD and the index, and positively ignored by Git.
     func approvedProjects(_ batch: ArraySlice<Item>, rules: [String]) -> Set<String> {
         let projects = Dictionary(grouping: batch.filter(\.kind.project), by: \.base)
-        guard !projects.isEmpty, let roots = try? roots() else { return [] }
+        guard !projects.isEmpty, let roots = try? roots(includeExternal: batch.contains { $0.volume.external }) else { return [] }
         var allowed = Set<String>()
         for (base, items) in projects {
             let engine = DiskCleanup(home: base)
-            guard roots.contains(where: { base.path == $0.path || (base.path.hasPrefix($0.path + "/")
-                      && base.pathComponents.count <= $0.pathComponents.count + 2) }),
-                  engine.isPlain(base.path + "/.git", directory: true),
-                  (try? engine.git(["rev-parse", "--show-toplevel"])) == base.path + "\n" else { continue }
-            let allowDEX = items.contains { $0.kind == .dex } &&
+            guard let (repo, prefix) = engine.projectRepository(roots: roots) else { continue }
+            let allowDEX = prefix.isEmpty && items.contains { $0.kind == .dex } &&
                 (try? engine.git(["diff-index", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"])) != nil
-            for item in items where !Task.isCancelled {
-                guard engine.matchingRules(item.relativePath, by: rules) == item.matchedRules,
-                      engine.projectFileValid(item.kind, parent: item.parent, name: item.name),
-                      (try? engine.git(["ls-tree", "-z", "HEAD", "--", item.relativePath])) == "",
-                      (try? engine.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", item.relativePath]))
-                        == item.relativePath + "\0" else { continue }
-                guard item.kind.standalone || allowDEX else { continue }
-                allowed.insert(item.path)
+            let eligible = items.filter { item in
+                (prefix.isEmpty || item.kind == .flutter) && (item.kind.standalone || allowDEX)
+                    && engine.matchingRules(item.relativePath, by: rules) == item.matchedRules
+                    && engine.projectFileValid(item.kind, parent: item.parent, name: item.name)
+            }
+            // Batch exact paths. Keep the pipe output bounded and preserve NUL separators.
+            for start in stride(from: 0, to: eligible.count, by: 24) where !Task.isCancelled {
+                let group = eligible[start..<min(start + 24, eligible.count)]
+                let paths = group.map { prefix + $0.relativePath }
+                guard let tracked = try? repo.git(["ls-tree", "--name-only", "-z", "HEAD", "--"] + paths),
+                      let ignored = try? repo.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--"] + paths)
+                else { continue }
+                let verified = Set(ignored.split(separator: "\0")).subtracting(tracked.split(separator: "\0"))
+                for (item, path) in zip(group, paths) where verified.contains(path[...]) { allowed.insert(item.path) }
             }
         }
         return allowed
@@ -208,7 +246,7 @@ extension DiskCleanup {
     /// Only explicit deep scans call this inventory. No du output, symlink
     /// destination or Mole estimate is ever used to construct an Item.
     func inspectStorage(_ mole: MolePreview, now: Date, rules: [String], items: inout [Item],
-                        notes: inout [Note], limited: inout Bool) throws {
+                        notes: inout [Note], limited: inout Bool, includeExternal: Bool, scanGradle: Bool) throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(45))
         var seen = Set<String>()
         func measure(_ url: URL, _ title: String, _ reason: String, version: String? = nil) throws {
@@ -236,8 +274,9 @@ extension DiskCleanup {
             notes.append(Note(title, url, kb.map { $0 == 0 ? "0 B" : DiskFormatter.format(bytes: $0 * 1024) + "B" } ?? "未测得", reason))
         }
 
-        let gradle = home.appendingPathComponent(".gradle/caches").resolvingSymlinksInPath()
-        let hasGradle = gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
+        let gradleRoot = home.appendingPathComponent(".gradle/caches")
+        let gradle = scanGradle ? gradleRoot.resolvingSymlinksInPath() : gradleRoot
+        let hasGradle = scanGradle && gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
         for hint in mole.hints {
             let parts = hint.components(separatedBy: "   ")
             guard parts.count == 2 else { continue }
@@ -245,6 +284,7 @@ extension DiskCleanup {
             let reason: String
             switch parts[0] {
             case "Gradle 缓存":
+                guard scanGradle else { continue }
                 path = ".gradle/caches"
                 reason = "含依赖与转换结果。子项已计入总量，不能整删。"
             case "模拟器数据": path = "Library/Developer/CoreSimulator/Devices"; reason = "可能含应用数据和登录状态，保留。"
@@ -279,7 +319,7 @@ extension DiskCleanup {
                        ("build/app/outputs", "Android 安装包", "可能涉及签名、交付或路径依赖，保留。"),
                        ("build/ios/iphonesimulator", "模拟器 App", "可能依赖原路径，保留签名与应用。")]
         var projects = Set<String>(), candidates = [Item]()
-        let starts = try roots()
+        let starts = try roots(includeExternal: includeExternal)
         var queue = starts.map { ($0, 0) }
         var pos = 0
         while pos < queue.count {
@@ -296,10 +336,16 @@ extension DiskCleanup {
             }
             let names = Set(filenames)
             guard !names.isDisjoint(with: [".git", "pubspec.yaml", "package.json", "pyproject.toml", "requirements.txt", "src", ".ruff_cache"]) else { continue }
-            for (path, title, reason) in targets where names.contains(String(path.prefix { $0 != "/" })) {
+            let moduleOnly = depth > 2
+            if !moduleOnly && names.contains(".git") && isPlain(base.path + "/.git", directory: true) {
+                for module in engine.flutterModules() where queue.count < 1800 {
+                    queue.append((module, 3))
+                }
+            }
+            for (path, title, reason) in targets where !moduleOnly && names.contains(String(path.prefix { $0 != "/" })) {
                 try measure(base.appendingPathComponent(path), title, reason)
             }
-            if names.contains("build") {
+            if !moduleOnly && names.contains("build") {
                 for mode in ["release", "profile"] {
                     for folder in ["apk/" + mode, "flutter-apk"] {
                         let url = base.appendingPathComponent("build/app/outputs/" + folder + "/app-" + mode + ".apk")
@@ -311,8 +357,8 @@ extension DiskCleanup {
                 }
             }
             let volume = Volume(base)
-            guard volume.local, volume.id != nil else { continue }
-            for kind in Kind.allCases where kind.project && names.contains(String(kind.directory.prefix { $0 != "/" })) {
+            guard volume.local, volume.id != nil, includeExternal || !volume.external else { continue }
+            for kind in Kind.allCases where kind.project && (!moduleOnly || kind == .flutter) && names.contains(String(kind.directory.prefix { $0 != "/" })) {
                 guard engine.isPlain(base.path + "/" + kind.directory, directory: true) else { continue }
                 for parent in engine.projectFolders(kind) {
                     try? engine.withDirectory(parent) { fd, directory in

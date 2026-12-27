@@ -136,6 +136,7 @@ final class DashboardTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         try Data(repeating: 42, count: 16384).write(to: file)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".gradle/caches"), withIntermediateDirectories: true)
         let settings = SettingsViewController()
         let presenter = DashboardPresentationController(contentViewController: settings, observesOutsideEvents: false)
         presenter.panel.ignoresMouseEvents = true
@@ -263,6 +264,7 @@ final class DashboardTests: XCTestCase {
         try select()
         XCTAssertNil(review.reviewedSelection)
         try change(1)
+        XCTAssertTrue(descendants(review.view).contains { ($0 as? NSTextField)?.stringValue == "外接盘尚未扫描" })
         XCTAssertFalse(descendants(review.view).contains { $0.accessibilityIdentifier() == "cleanup-item" })
         try change(0)
         try select()
@@ -314,7 +316,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(process.isRunning)
             XCTAssertTrue(button.isEnabled)
             XCTAssertTrue(presenter.panel.isVisible)
-            XCTAssertTrue(views.contains { ($0 as? NSTextField)?.stringValue == "待清理 · 约 0 B" })
+            XCTAssertTrue(views.contains { ($0 as? NSTextField)?.stringValue == "内置盘快查无候选" })
         }
     }
 
@@ -339,7 +341,7 @@ final class DashboardTests: XCTestCase {
             for _ in 0..<100 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(disk.isEnabled)
             XCTAssertTrue(info.isEnabled)
-            XCTAssertEqual(label.stringValue, fail ? "检查失败" : "待清理 · 约 0 B")
+            XCTAssertEqual(label.stringValue, fail ? "检查失败" : "内置盘快查无候选")
         }
     }
 

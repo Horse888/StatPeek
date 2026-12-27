@@ -100,7 +100,7 @@ struct MolePreview: Sendable {
 
     private static let scanLock = NSLock()
 
-    static func run() throws -> Self {
+    static func run(includeExternal: Bool) throws -> Self {
         guard scanLock.try() else { throw Failure.incomplete }
         defer { scanLock.unlock() }
         try Task.checkCancellation()
@@ -117,7 +117,8 @@ struct MolePreview: Sendable {
         defer { try? fm.removeItem(at: work) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-        process.arguments = ["-D", "WORK=" + work.path, "-p", profile, "/bin/bash", "--noprofile",
+        let policy = includeExternal ? profile : profile + "\n(deny file-read* (subpath \"/Volumes\"))"
+        process.arguments = ["-D", "WORK=" + work.path, "-p", policy, "/bin/bash", "--noprofile",
                              "--norc", "-c", script, "StatPeek-Mole", module]
         process.currentDirectoryURL = work
         process.standardInput = FileHandle.nullDevice

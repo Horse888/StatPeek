@@ -120,25 +120,43 @@ struct LayoutVerification {
             try capture(3, "result", child)
             precondition(descendants(child.contentView!).contains { ($0 as? NSTextField)?.stringValue.contains("Mole 预扫描") == true })
             let elapsed = Date().timeIntervalSince(begin)
+            let status = fields.first { $0.accessibilityIdentifier() == "cleanup-status" }!.stringValue
+            precondition(status.hasPrefix("内置盘"))
+
             let selector = descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-volumes" } as! NSSegmentedControl
+            precondition(selector.selectedSegment == 0 && selector.label(forSegment: 1) == "外接盘 · 未扫描")
             selector.selectedSegment = 1
             precondition(selector.sendAction(selector.action, to: selector.target))
             precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             try capture(4, "external", child)
+            precondition(button(child.contentView!, "mole-preview").title == "同时扫描两盘")
+            precondition(!descendants(child.contentView!).contains { $0.accessibilityIdentifier() == "cleanup-item" })
+            let both = CommandLine.arguments.contains("--include-external")
             var reviewedExternal = false
-            if let check = descendants(child.contentView!).compactMap({ $0 as? NSButton }).first(where: {
-                $0.accessibilityIdentifier() == "cleanup-item" && $0.accessibilityHelp()?.contains("仅本次") == true
-            }) {
-                precondition(check.state == .off)
-                check.state = .on
-                precondition(check.sendAction(check.action, to: check.target))
-                let verify = button(child.contentView!, "confirm-cleanup")
-                precondition(verify.isEnabled && verify.sendAction(verify.action, to: verify.target))
-                precondition(button(child.contentView!, "confirm-cleanup").title == "放行并清理")
-                try capture(7, "external-review", child)
-                let back = button(child.contentView!, "rescan-cleanup")
-                precondition(back.sendAction(back.action, to: back.target))
-                reviewedExternal = true
+            if both {
+                let expand = button(child.contentView!, "mole-preview")
+                precondition(expand.sendAction(expand.action, to: expand.target))
+                let deadline = Date().addingTimeInterval(240)
+                while !info.isEnabled && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+                }
+                let drives = descendants(child.contentView!).compactMap { $0 as? NSSegmentedControl }.first!
+                precondition(drives.selectedSegment == 1 && drives.label(forSegment: 1)?.contains("可选") == true)
+                try capture(9, "both", child)
+                if let check = descendants(child.contentView!).compactMap({ $0 as? NSButton }).first(where: {
+                    $0.accessibilityIdentifier() == "cleanup-item" && $0.accessibilityHelp()?.contains("仅本次") == true
+                }) {
+                    precondition(check.state == .off)
+                    check.state = .on
+                    precondition(check.sendAction(check.action, to: check.target))
+                    let verify = button(child.contentView!, "confirm-cleanup")
+                    precondition(verify.isEnabled && verify.sendAction(verify.action, to: verify.target))
+                    precondition(button(child.contentView!, "confirm-cleanup").title == "放行并清理")
+                    try capture(8, "external-review", child)
+                    let back = button(child.contentView!, "rescan-cleanup")
+                    precondition(back.sendAction(back.action, to: back.target))
+                    reviewedExternal = true
+                }
             }
             let internalDrive = descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-volumes" } as! NSSegmentedControl
             internalDrive.selectedSegment = 0
@@ -160,7 +178,9 @@ struct LayoutVerification {
                 precondition(cancel.sendAction(cancel.action, to: cancel.target))
                 checkedException = true
             }
-            let report: [String: Any] = ["seconds": elapsed, "confirmed": false, "reviewedException": checkedException, "reviewedExternal": reviewedExternal]
+            if checkedException { try capture(7, "dashboard", window) }
+            let report: [String: Any] = ["seconds": elapsed, "confirmed": false, "reviewedException": checkedException,
+                                         "internalStatus": status, "scannedExternal": both, "reviewedExternal": reviewedExternal]
             try JSONSerialization.data(withJSONObject: report).write(to: output.appendingPathComponent("result.json"))
             return
         }

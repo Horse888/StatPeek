@@ -90,7 +90,13 @@ struct DiskCleanup: Sendable {
         let volume: Volume
         let matchedRules: [String]
         let gradle: GradleEntry?
-        var title: String { gradle.map { "Gradle · " + $0.version + " 资源压缩" } ?? kind.rawValue }
+        var title: String {
+            if kind == .flutter {
+                let name = ["app", "flutter"].contains(base.lastPathComponent) ? base.deletingLastPathComponent().lastPathComponent : base.lastPathComponent
+                return name + " · 测试缓存"
+            }
+            return gradle.map { "Gradle · " + $0.version + " 资源压缩" } ?? kind.rawValue
+        }
         var effect: String { gradle.map { $0.task + " · 下次构建需重新压缩资源。" } ?? kind.effect }
         var needsException: Bool { !matchedRules.isEmpty }
         var path: String { base.path + "/" + relativePath }
@@ -111,6 +117,12 @@ struct DiskCleanup: Sendable {
         let checked: ContinuousClock.Instant
         let mole: MolePreview?
         let notes: [Note]
+        let includesExternal: Bool
+        var internalItems: [Item] { items.filter { !$0.volume.external } }
+        var internalAmount: String {
+            let total = internalItems.reduce(Int64.zero) { $0 + $1.bytes }
+            return total == 0 ? "0 B" : DiskFormatter.format(bytes: total) + "B"
+        }
 
         private(set) var exceptionsConfirmed = false
 
@@ -126,11 +138,11 @@ struct DiskCleanup: Sendable {
             let selected = indices.map { items[$0] }
             guard Set(selected.map(\.device)).count == 1 else { return nil }
             return Plan(items: selected, unavailable: unavailable, protected: protected,
-                        limited: limited, checked: checked, mole: mole)
+                        limited: limited, checked: checked, mole: mole, includesExternal: includesExternal)
         }
 
         init(items: [Item], unavailable: Set<Kind>, protected: Set<Kind>, limited: Bool = false,
-             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil, notes: [Note] = []) {
+             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil, notes: [Note] = [], includesExternal: Bool = false) {
             self.items = items
             self.unavailable = unavailable
             self.protected = protected
@@ -138,6 +150,7 @@ struct DiskCleanup: Sendable {
             self.checked = checked
             self.mole = mole
             self.notes = notes
+            self.includesExternal = includesExternal
         }
 
         var partial: Bool { limited || !unavailable.isEmpty }
@@ -280,13 +293,13 @@ struct DiskCleanup: Sendable {
         stride(from: 0, to: items.count, by: 128).map { items[$0..<min($0 + 128, items.count)] }
     }
 
-    func deepScan() throws -> Plan {
+    func deepScan(includeExternal: Bool = false) throws -> Plan {
         _ = try protections()
-        let preview = try MolePreview.run()
-        return try scan(mole: preview)
+        let preview = try MolePreview.run(includeExternal: includeExternal)
+        return try scan(mole: preview, includeExternal: includeExternal)
     }
 
-    func scan(now: Date = Date(), mole: MolePreview? = nil) throws -> Plan {
+    func scan(now: Date = Date(), mole: MolePreview? = nil, includeExternal: Bool = false) throws -> Plan {
         let rules = try protections()
         var items = [Item](), unavailable = Set<Kind>(), excluded = Set<Kind>()
         let limit = 512
@@ -343,8 +356,14 @@ struct DiskCleanup: Sendable {
         var notes = [Note]()
         var limited = items.count == limit
         if let mole {
-            try inspectGradle(now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
-            try inspectStorage(mole, now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
+            var link = stat()
+            let homeGradle = lstat(home.path + "/.gradle", &link) == 0 && link.st_mode & S_IFMT == S_IFDIR
+            let scanGradle = includeExternal || (homeGradle && !volume.external)
+            try inspectStorage(mole, now: now, rules: rules, items: &items, notes: &notes, limited: &limited,
+                               includeExternal: includeExternal, scanGradle: scanGradle)
+            if scanGradle {
+                try inspectGradle(now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
+            }
         }
         var idle = [Item]()
         for batch in batches(items) {
@@ -366,8 +385,9 @@ struct DiskCleanup: Sendable {
             }
         }
         idle.sort { $0.bytes > $1.bytes }
-        return Plan(items: idle.filter { !unavailable.contains($0.kind) }, unavailable: unavailable,
-                    protected: excluded, limited: limited, mole: mole, notes: notes)
+        return Plan(items: idle.filter { !unavailable.contains($0.kind) && (includeExternal || !$0.volume.external) }, unavailable: unavailable,
+                    protected: excluded, limited: limited, mole: mole, notes: notes.filter { includeExternal || !$0.volume.external },
+                    includesExternal: includeExternal && mole != nil)
     }
 
     func apply(_ plan: Plan, now: Date = Date(),

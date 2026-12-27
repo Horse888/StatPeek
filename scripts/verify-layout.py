@@ -13,6 +13,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path, help='A new directory for fixture screenshots and measurements')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--mole', action='store_true', help='Inspect real user caches with preview-only Mole in an isolated panel')
+    scenario.add_argument('--mole-both', action='store_true', help='Also opt into a second, dual-volume preview and cancel')
     scenario.add_argument('--color-picker', action='store_true', help='Verify native color Popover close/reopen lifecycle instead of the layout matrix')
     scenario.add_argument('--layered-dismissal', action='store_true', help='Verify two-step Escape and outside dismissal with the native color Popover')
     scenario.add_argument('--status-gesture', action='store_true', help='Drive native status-button gestures in an independent nonactivating window')
@@ -42,8 +43,8 @@ def main():
         subprocess.run(command, check=True, cwd=repo)
         with (output / 'runner.log').open('w') as log:
             fixture_args = ['--layered-dismissal'] if args.layered_dismissal else []
-            if args.mole:
-                fixture_args = ['--mole']
+            if args.mole or args.mole_both:
+                fixture_args = ['--mole'] + (['--include-external'] if args.mole_both else [])
             environment = dict(os.environ, STATPEEK_FIXTURE_VERSION=f"v{build['MARKETING_VERSION']} ({build['CURRENT_PROJECT_VERSION']})")
             icon_app = Path(build['TARGET_BUILD_DIR']) / 'StatPeek.app'
             if not icon_app.is_dir():
@@ -70,8 +71,10 @@ def main():
                     process.terminate()
                     process.wait()
         result = json.loads((output / 'result.json').read_text())
-        if args.mole:
-            assert len(seen) == (6 if result['reviewedException'] else 4) + int(result['reviewedExternal']) and result['confirmed'] is False
+        if args.mole or args.mole_both:
+            expected = 7 if result['reviewedException'] else 4
+            assert result['scannedExternal'] == args.mole_both and not result['confirmed']
+            assert len(seen) == expected + int(args.mole_both) + int(result['reviewedExternal'])
             print(f"Mole scan completed in {result['seconds']:.1f}s without confirmation: {output}")
             return
         if args.status_strip:
