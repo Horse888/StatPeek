@@ -1,0 +1,306 @@
+import Darwin
+import Foundation
+
+extension DiskCleanup {
+    struct Volume: Sendable, Equatable {
+        let external: Bool
+        let id: String?
+        let local: Bool
+
+        init(_ url: URL) {
+            let values = try? url.resourceValues(forKeys: [.volumeIsInternalKey, .volumeUUIDStringKey, .volumeIsLocalKey])
+            external = values?.volumeIsInternal == false || url.path.hasPrefix("/Volumes/")
+            id = values?.volumeUUIDString
+            local = values?.volumeIsLocal == true
+        }
+    }
+
+    struct Note: Sendable {
+        var group = "保留 · 占用不累加"
+        let title: String
+        let path: String
+        let amount: String
+        let reason: String
+        let volume: Volume
+
+        init(_ title: String, _ url: URL, _ amount: String, _ reason: String) {
+            self.title = title
+            path = url.path
+            self.amount = amount
+            self.reason = reason
+            volume = Volume(url)
+        }
+
+        init(_ item: Item, _ reason: String) {
+            self.init(item.kind.rawValue, URL(fileURLWithPath: item.path),
+                      DiskFormatter.format(bytes: item.bytes) + "B", reason)
+            group = item.kind.needsReview ? "需复核 · 暂不可选" : "可重建 · 暂不可选"
+        }
+    }
+
+    // Each du request prints one line. Git returns at most one path.
+    private func output(_ executable: String, _ arguments: [String]) throws -> String {
+        let command = Process(), pipe = Pipe()
+        command.executableURL = URL(fileURLWithPath: executable)
+        command.arguments = arguments
+        command.standardInput = FileHandle.nullDevice
+        command.standardOutput = pipe
+        command.standardError = FileHandle.nullDevice
+        command.qualityOfService = .utility
+        command.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0",
+                               "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_NOSYSTEM": "1",
+                               "GIT_CONFIG_GLOBAL": "/dev/null"]
+        try MolePreview.waitForPreview(command, timeout: 12)
+        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadUnknown) }
+        return text
+    }
+
+    private func git(_ arguments: [String]) throws -> String {
+        let paths = ["/Applications/Xcode.app/Contents/Developer/usr/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git"]
+        guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else { throw CocoaError(.fileNoSuchFile) }
+        let profile = """
+        (version 1)(allow default)(deny network*)(deny file-write*)
+        (allow file-write* (literal "/dev/null"))
+        (deny process-exec (require-not (literal "\(path)")))
+        """
+        return try output("/usr/bin/sandbox-exec", ["-p", profile,
+             path, "--literal-pathspecs", "-C", home.path, "-c", "core.fsmonitor=false",
+             "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false"] + arguments)
+    }
+
+    private func isPlain(_ path: String, directory: Bool) -> Bool {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var info = stat()
+        return fstat(fd, &info) == 0 && info.st_uid == getuid()
+            && info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG)
+    }
+
+    private static func sensitive(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return [".app", ".dsym", ".xcarchive", ".framework", ".bundle", ".appex"].contains(where: lower.hasSuffix)
+            || ["_codesignature", "dsyms", "signing", "release-artifacts", "android-delivery"].contains(lower)
+    }
+
+    private func directories(_ url: URL) -> [URL] {
+        guard isPlain(url.path, directory: true) else { return [] }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        return names.sorted().prefix(512).compactMap { name in
+            guard !name.hasPrefix("."), !Self.sensitive(name),
+                  !["build", "node_modules", "Pods", "dist", "vendor", "Library"].contains(name),
+                  name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            let child = url.appendingPathComponent(name, isDirectory: true)
+            return isPlain(child.path, directory: true) ? child : nil
+        }
+    }
+
+    private func roots() throws -> [URL] {
+        try configuration("purge_paths").prefix(32).compactMap { path in
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let external = path.hasPrefix("/Volumes/") && url.pathComponents.count >= 4
+            let relative = String(path.dropFirst(home.path.count + 1))
+            guard !url.pathComponents.contains(where: { Self.sensitive($0) }),
+                  !path.split(separator: "/").contains(".."), !path.contains("/./"),
+                  external || (path.hasPrefix(home.path + "/") &&
+                     (relative == ".codex/worktrees" || (!relative.contains("/") && !relative.hasPrefix(".")
+                        && !["Library", "Applications", "Pictures", "Music", "Movies"].contains(relative)))),
+                  isPlain(path, directory: true), Volume(url).local else { return nil }
+            return url
+        }
+    }
+
+    func projectFileValid(_ kind: Kind, parent: String, name: String) -> Bool {
+        guard kind.matches(name), isPlain(home.path + "/.git", directory: true) else { return false }
+        switch kind {
+        case .python:
+            let source = String(name.prefix { $0 != "." }) + ".py"
+            return parent == kind.directory && isPlain(home.path + "/src/" + source, directory: false)
+        case .ruff:
+            return parent.range(of: #"^\.ruff_cache/[0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil
+        case .flutter, .dex:
+            return projectFolders(kind).contains(parent) && isPlain(home.path + "/pubspec.yaml", directory: false)
+        default: return false
+        }
+    }
+
+    private func projectFolders(_ kind: Kind) -> [String] {
+        switch kind {
+        case .dex:
+            return ["debug/mergeExtDexDebug", "profile/mergeExtDexProfile", "release/minifyReleaseWithR8"]
+                .map { kind.directory + "/" + $0 }
+        case .ruff:
+            return ((try? FileManager.default.contentsOfDirectory(atPath: home.path + "/" + kind.directory)) ?? [])
+                .filter { $0.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil }
+                .prefix(8).map { kind.directory + "/" + $0 }
+        default: return [kind.directory]
+        }
+    }
+
+    // Require a clean index and work tree, and positive proof of an ignored,
+    // untracked generated file. Failure, worktree redirects or missing Git lock the row.
+    func approvedProjects(_ batch: ArraySlice<Item>, rules: [String]) -> Set<String> {
+        let projects = Dictionary(grouping: batch.filter(\.kind.project), by: \.base)
+        guard !projects.isEmpty, let roots = try? roots() else { return [] }
+        var allowed = Set<String>()
+        for (base, items) in projects {
+            let engine = DiskCleanup(home: base)
+            guard roots.contains(where: { base.path == $0.path || (base.path.hasPrefix($0.path + "/")
+                      && base.pathComponents.count <= $0.pathComponents.count + 2) }),
+                  engine.isPlain(base.path + "/.git", directory: true),
+                  (try? engine.git(["rev-parse", "--show-toplevel"])) == base.path + "\n",
+                  (try? engine.git(["diff-index", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"])) != nil
+            else { continue }
+            for item in items where !engine.protected(item.relativePath, by: rules) && !Task.isCancelled {
+                guard engine.projectFileValid(item.kind, parent: item.parent, name: item.name),
+                      (try? engine.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", item.relativePath]))
+                        == item.relativePath + "\0" else { continue }
+                allowed.insert(item.path)
+            }
+        }
+        return allowed
+    }
+
+    /// Only explicit deep scans call this inventory. No du output, symlink
+    /// destination or Mole estimate is ever used to construct an Item.
+    func inspectStorage(_ mole: MolePreview, now: Date, rules: [String], items: inout [Item],
+                        notes: inout [Note], limited: inout Bool) throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(45))
+        var seen = Set<String>()
+        func measure(_ url: URL, _ title: String, _ reason: String) throws {
+            try Task.checkCancellation()
+            guard notes.count < 240, .now < deadline else { limited = true; return }
+            guard isPlain(url.path, directory: true), seen.insert(url.path).inserted else { return }
+            let result = try? output("/usr/bin/du", ["-skPx", url.path])
+            try Task.checkCancellation()
+            let kb = result?.split(separator: "\t").first.flatMap { Int64($0) }
+            if kb == nil { limited = true }
+            notes.append(Note(title, url, kb.map { $0 == 0 ? "0 B" : DiskFormatter.format(bytes: $0 * 1024) + "B" } ?? "未测得", reason))
+        }
+
+        let gradle = home.appendingPathComponent(".gradle/caches").resolvingSymlinksInPath()
+        let hasGradle = gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
+        for hint in mole.hints {
+            let parts = hint.components(separatedBy: "   ")
+            guard parts.count == 2 else { continue }
+            let path: String
+            let reason: String
+            switch parts[0] {
+            case "Gradle 缓存":
+                path = ".gradle/caches"
+                reason = "含依赖和转换缓存，仅统计占用。子项已计入总量。"
+            case "模拟器数据": path = "Library/Developer/CoreSimulator/Devices"; reason = "可能含应用数据和登录状态，保留。"
+            case "Flutter SDK": path = "fvm/versions"; reason = "工程可能绑定特定版本，保留。"
+            case "AI 工作树": path = ".codex/worktrees"; reason = "可能含未提交源码，保留。"
+            default: continue // Build artifacts is a mixed-volume sample only.
+            }
+            notes.append(Note(parts[0], home.appendingPathComponent(path).resolvingSymlinksInPath(), parts[1], reason))
+        }
+        if hasGradle {
+            let redirected = gradle.path != home.path + "/.gradle/caches"
+            let excluded = protected(".gradle/caches/build-cache-1", by: rules)
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: gradle.path))?.sorted().prefix(40) ?? [] {
+                guard name.range(of: #"^[0-9a-z.-]+\z"#, options: .regularExpression) != nil else { continue }
+                let url = gradle.appendingPathComponent(name)
+                let reason = name == "build-cache-1" ? (redirected ? "路径已重定向，只读。重建需重新编译。" : "仅核对 Mole 列出的闲置哈希文件。")
+                    : name.hasPrefix("modules") ? "含下载依赖，移除可能导致离线构建失败。" : "含共享索引或编译缓存，可能仍在使用。"
+                try measure(url, "Gradle · " + name, (excluded ? "Mole 保护名单 · " : "") + reason)
+            }
+        }
+
+        let targets = [("build", "构建目录", "含应用包、签名或符号，不能整删。"),
+                       (".dart_tool", "Dart 工具目录", "含源码、dSYM 和构建标记，保留。"),
+                       ("dist", "打包产物", "可能是唯一交付副本，保留。"),
+                       ("node_modules", "Node 依赖", "移除会影响运行或离线开发。"),
+                       ("Pods", "CocoaPods 依赖", "可能有本地修改或受版本管理，保留。"),
+                       (".venv", "Python 环境", "移除会破坏当前环境。"),
+                       ("obj", "项目对象目录", "可能包含受版本管理的文件，保留。"),
+                       ("build/app/intermediates", "Android 中间产物", "影响增量编译，仅复核特定 DEX 文件。"),
+                       ("build/macos/Build/Intermediates.noindex", "macOS 中间产物", "影响增量编译，保留符号与关联文件。"),
+                       ("build/app/outputs", "Android 安装包", "可能涉及签名、交付或路径依赖，保留。"),
+                       ("build/ios/iphonesimulator", "模拟器 App", "可能依赖原路径，保留签名与应用。")]
+        var projects = Set<String>(), candidates = [Item]()
+        let starts = try roots()
+        var queue = starts.map { ($0, 0) }
+        var pos = 0
+        while pos < queue.count {
+            try Task.checkCancellation()
+            guard pos < 1800, .now < deadline, notes.count < 240 else { limited = true; break }
+            let (base, depth) = queue[pos]
+            pos += 1
+            guard projects.insert(base.path).inserted else { continue }
+            if depth < 2 && queue.count < 1800 { queue += directories(base).map { ($0, depth + 1) } }
+            let engine = DiskCleanup(home: base)
+            guard let filenames = try? FileManager.default.contentsOfDirectory(atPath: base.path) else {
+                limited = true
+                continue
+            }
+            let names = Set(filenames)
+            guard !names.isDisjoint(with: [".git", "pubspec.yaml", "package.json", "pyproject.toml", "requirements.txt", "src", ".ruff_cache"]) else { continue }
+            for (path, title, reason) in targets where names.contains(String(path.prefix { $0 != "/" })) {
+                try measure(base.appendingPathComponent(path), title, reason)
+            }
+            if names.contains("build") {
+                for mode in ["release", "profile"] {
+                    for folder in ["apk/" + mode, "flutter-apk"] {
+                        let url = base.appendingPathComponent("build/app/outputs/" + folder + "/app-" + mode + ".apk")
+                        var info = stat()
+                        guard isPlain(url.path, directory: false), lstat(url.path, &info) == 0, info.st_blocks > 0 else { continue }
+                        notes.append(Note("APK · " + mode, url, DiskFormatter.format(bytes: info.st_blocks * 512) + "B",
+                                          "保留签名与交付路径。相同大小不能证明已有等价副本。"))
+                    }
+                }
+            }
+            let volume = Volume(base)
+            guard volume.local, volume.id != nil else { continue }
+            for kind in Kind.allCases where kind.project && names.contains(String(kind.directory.prefix { $0 != "/" })) {
+                guard engine.isPlain(base.path + "/" + kind.directory, directory: true) else { continue }
+                for parent in engine.projectFolders(kind) {
+                    try? engine.withDirectory(parent) { fd, directory in
+                        let files = try FileManager.default.contentsOfDirectory(atPath: base.path + "/" + parent)
+                        for name in files.sorted() where kind.matches(name) {
+                            guard notes.count < 240, candidates.count < min(128, 512 - items.count),
+                                  !Task.isCancelled, .now < deadline else { limited = true; break }
+                            guard let item = engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
+                                                              cutoff: Int.max, rules: [], volume: volume) else { continue }
+                            if engine.protected(item.relativePath, by: rules) {
+                                notes.append(Note(item, "Mole 保护名单 · " + kind.effect))
+                            } else if engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
+                                        cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: volume) == nil {
+                                notes.append(Note(item, "近 30 天有活动 · " + kind.effect))
+                            } else { candidates.append(item) }
+                        }
+                    }
+                }
+            }
+        }
+        let approved = approvedProjects(candidates[...], rules: rules)
+        try Task.checkCancellation()
+        for item in candidates {
+            if approved.contains(item.path) { items.append(item) }
+            else { notes.append(Note(item, "源码、Git 忽略规则或工作区状态未通过核验。")) }
+        }
+        let included = Set(items.map(\.path))
+        for entry in mole.entries.prefix(80) {
+            let url = home.appendingPathComponent(entry.relative)
+            if included.contains(url.path) { continue }
+            notes.append(Note("Mole 参考路径", url.resolvingSymlinksInPath(),
+                              entry.estimate.map { $0 == 0 ? "0 B" : DiskFormatter.format(bytes: $0) + "B" } ?? "未测得",
+                              "未通过单文件检查，不整项清理。"))
+        }
+        if mole.entries.count > 80 { limited = true }
+        // Keep rebuildable artifacts visible even on protected machines.
+        notes.sort { lhs, rhs in
+            func priority(_ note: Note) -> Int {
+                if note.title == Kind.flutter.rawValue || note.title == "Gradle 缓存" { return 0 }
+                if note.title == "Gradle · build-cache-1" { return 1 }
+                if note.group.hasPrefix("可重建") { return 2 }
+                if note.group.hasPrefix("需复核") { return 3 }
+                if note.title.hasPrefix("APK") { return 4 }
+                return 5
+            }
+            return priority(lhs) < priority(rhs)
+        }
+    }
+}

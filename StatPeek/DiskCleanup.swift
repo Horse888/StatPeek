@@ -16,6 +16,14 @@ struct DiskCleanup: Sendable {
         case metadata = "pnpm 包索引"
         case manifests = "Homebrew 软件包清单"
 
+        case flutter = "Flutter 测试缓存"
+        case python = "Python 字节码"
+        case ruff = "Ruff 检查索引"
+        case dex = "Android 编译中间文件"
+
+        var project: Bool { [.flutter, .python, .ruff, .dex].contains(self) }
+        var needsReview: Bool { [.dex, .gradle, .npm, .tnpm, .simulator].contains(self) }
+
         var requiresMole: Bool {
             switch self {
             case .bottles, .npm, .simulator, .go: false
@@ -26,6 +34,10 @@ struct DiskCleanup: Sendable {
         var directory: String {
             switch self {
             case .bottles, .manifests: "Library/Caches/Homebrew/downloads"
+            case .flutter: "build/test_cache/build"
+            case .python: "src/__pycache__"
+            case .ruff: ".ruff_cache"
+            case .dex: "build/app/intermediates/dex"
             case .npm: ".npm/_logs"
             case .simulator: "Library/Logs/CoreSimulator"
             case .go: "Library/Caches/go-build"
@@ -40,6 +52,10 @@ struct DiskCleanup: Sendable {
             switch self {
             case .bottles, .prebuilds, .metadata, .manifests: "再次安装时可能需要重新下载。"
             case .npm, .tnpm, .simulator: "旧日志将无法用于排查故障。"
+            case .flutter: "下次 Flutter 测试会重新编译。"
+            case .python: "保留同名 .py 源码，下次导入时重新生成。"
+            case .ruff: "下次 Ruff 检查会重新索引。"
+            case .dex: "下次 Android 构建需重新合并字节码，可能较慢。"
             case .go, .gradle: "下次构建可能需要重新编译。"
             }
         }
@@ -54,6 +70,10 @@ struct DiskCleanup: Sendable {
             case .prebuilds: pattern = #"^[0-9a-f]{6}-[A-Za-z0-9@+_.-]+-darwin-(arm64|x64)\.tar\.gz\z"#
             case .metadata: pattern = #"^[a-z0-9][a-z0-9._-]*\.json\z"#
             case .manifests: pattern = #"^[0-9a-f]{64}--[A-Za-z0-9@+_.-]+\.bottle_manifest\.json\z"#
+            case .flutter: pattern = #"^[a-f0-9]{32}\.cache\.dill\.track\.dill\z"#
+            case .python: pattern = #"^[a-zA-Z_][a-zA-Z0-9_]*\.cpython-3[0-9]{1,2}\.pyc\z"#
+            case .ruff: pattern = #"^[0-9]{1,20}\z"#
+            case .dex: pattern = #"^classes[0-9]*\.dex\z"#
             case .go: pattern = #"^[0-9a-f]{64}-[ad]\z"#
             }
             return name.range(of: pattern, options: .regularExpression) != nil
@@ -65,6 +85,9 @@ struct DiskCleanup: Sendable {
         let parent: String
         let name: String
         let bytes: Int64
+        let base: URL
+        let volume: Volume
+        var path: String { base.path + "/" + relativePath }
         fileprivate let directoryID: ino_t
         fileprivate let device: dev_t
         fileprivate let inode: ino_t
@@ -81,15 +104,25 @@ struct DiskCleanup: Sendable {
         let limited: Bool
         let checked: ContinuousClock.Instant
         let mole: MolePreview?
+        let notes: [Note]
+
+        func selecting(_ indices: IndexSet) -> Plan? {
+            guard !indices.isEmpty, !expired, indices.allSatisfy(items.indices.contains) else { return nil }
+            let selected = indices.map { items[$0] }
+            guard Set(selected.map(\.device)).count == 1 else { return nil }
+            return Plan(items: selected, unavailable: unavailable, protected: protected,
+                        limited: limited, checked: checked, mole: mole)
+        }
 
         init(items: [Item], unavailable: Set<Kind>, protected: Set<Kind>, limited: Bool = false,
-             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil) {
+             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil, notes: [Note] = []) {
             self.items = items
             self.unavailable = unavailable
             self.protected = protected
             self.limited = limited
             self.checked = checked
             self.mole = mole
+            self.notes = notes
         }
 
         var partial: Bool { limited || !unavailable.isEmpty }
@@ -98,13 +131,15 @@ struct DiskCleanup: Sendable {
         var amount: String { items.isEmpty ? "0 B" : DiskFormatter.format(bytes: bytes) + "B" }
     }
 
-    private static let minimumAge = 30 * 86400
+    static let minimumAge = 30 * 86400
     let home: URL
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home }
 
     /// An absent configuration is normal. A redirected, unreadable or unrecognised one blocks cleanup.
-    private func protections() throws -> [String] {
-        let path = home.path + "/.config/mole/whitelist"
+    private func protections() throws -> [String] { try configuration("whitelist") }
+
+    func configuration(_ name: String) throws -> [String] {
+        let path = home.path + "/.config/mole/" + name
         let fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
         guard fd >= 0 else {
             if errno == ENOENT { return [] }
@@ -133,12 +168,12 @@ struct DiskCleanup: Sendable {
         return patterns
     }
 
-    private func protected(_ relative: String, by patterns: [String]) -> Bool {
+    func protected(_ relative: String, by patterns: [String]) -> Bool {
         let path = home.path + "/" + relative
         return patterns.contains { $0 == "/" || fnmatch($0, path, FNM_CASEFOLD | FNM_LEADING_DIR) == 0 }
     }
 
-    private func withDirectory(_ relative: String, _ body: (Int32, stat) throws -> Void) throws {
+    func withDirectory(_ relative: String, _ body: (Int32, stat) throws -> Void) throws {
         let fd = open(home.path + "/" + relative, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else {
             if errno == ENOENT { return }
@@ -152,15 +187,15 @@ struct DiskCleanup: Sendable {
         try body(fd, directory)
     }
 
-    private func candidate(_ kind: Kind, parent: String, name: String, fd: Int32, directory: stat,
-                           cutoff: Int, rules: [String]) -> Item? {
+    func candidate(_ kind: Kind, parent: String, name: String, fd: Int32, directory: stat,
+                           cutoff: Int, rules: [String], volume: Volume) -> Item? {
         var s = stat()
         guard kind.matches(name), fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0,
               s.st_mode & S_IFMT == S_IFREG, s.st_uid == getuid(), s.st_dev == directory.st_dev,
               s.st_nlink == 1, s.st_flags == 0, s.st_blocks > 0, s.st_size > 0,
               max(s.st_atimespec.tv_sec, s.st_mtimespec.tv_sec, s.st_ctimespec.tv_sec) < cutoff,
               !protected(parent + "/" + name, by: rules) else { return nil }
-        return Item(kind: kind, parent: parent, name: name, bytes: s.st_blocks * 512,
+        return Item(kind: kind, parent: parent, name: name, bytes: s.st_blocks * 512, base: home, volume: volume,
                     directoryID: directory.st_ino, device: s.st_dev, inode: s.st_ino, size: s.st_size,
                     changed: s.st_ctimespec.tv_sec, nanos: s.st_ctimespec.tv_nsec)
     }
@@ -168,12 +203,19 @@ struct DiskCleanup: Sendable {
     // One process-table walk per batch. Include the working directory as a positive
     // control: lsof exits with 1 even when just one requested file isn't open.
     private func busyInodes(_ items: ArraySlice<Item>) throws -> Set<ino_t> {
+        // Also watch project roots, for example a running build with its cwd there.
+        var roots = [String: ino_t]()
+        for item in items where item.kind.project && roots[item.base.path] == nil {
+            var info = stat()
+            guard lstat(item.base.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadUnknown) }
+            roots[item.base.path] = info.st_ino
+        }
         var base = stat()
         guard lstat(home.path, &base) == 0 else { throw CocoaError(.fileReadUnknown) }
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         process.currentDirectoryURL = home
-        process.arguments = ["-nP", "-Fi", "--", "."] + items.map(\.relativePath)
+        process.arguments = ["-nP", "-Fi", "--", "."] + items.map(\.path) + roots.keys.sorted()
         process.standardOutput = output
         process.standardError = output
         process.standardInput = FileHandle.nullDevice
@@ -194,6 +236,9 @@ struct DiskCleanup: Sendable {
             }
         }
         guard busy.contains(base.st_ino) else { throw CocoaError(.fileReadUnknown) }
+        for item in items {
+            if let root = roots[item.base.path], busy.contains(root) { busy.insert(item.inode) }
+        }
         return busy
     }
 
@@ -213,7 +258,8 @@ struct DiskCleanup: Sendable {
         let limit = 512
         let targets = Set(mole?.entries.map(\.relative) ?? [])
         var seen = Set<ino_t>()
-        for kind in Kind.allCases {
+        let volume = Volume(home)
+        for kind in Kind.allCases where !kind.project {
             if items.count == limit { break }
             try Task.checkCancellation()
             let root = kind.directory
@@ -247,7 +293,7 @@ struct DiskCleanup: Sendable {
                             if kind == .go && !name.hasPrefix(parent.suffix(2)) { continue }
                             if kind.requiresMole && !targets.contains(root) && !targets.contains(parent + "/" + name) { continue }
                             if let item = candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
-                                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules),
+                                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: volume),
                                seen.insert(item.inode).inserted {
                                 items.append(item)
                             }
@@ -257,41 +303,62 @@ struct DiskCleanup: Sendable {
             } catch is CancellationError { throw CancellationError() }
             catch { unavailable.insert(kind); items.removeAll { $0.kind == kind } }
         }
+        var notes = [Note]()
+        var limited = items.count == limit
+        if let mole {
+            try inspectStorage(mole, now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
+        }
         var idle = [Item]()
         for batch in batches(items) {
             try Task.checkCancellation()
             do {
                 let busy = try busyInodes(batch)
-                idle.append(contentsOf: batch.filter { !busy.contains($0.inode) })
+                for item in batch {
+                    if busy.contains(item.inode) { notes.append(Note(item, "文件正在使用")) }
+                    else { idle.append(item) }
+                }
             } catch {
                 unavailable.formUnion(batch.map(\.kind))
             }
         }
+        if mole != nil {
+            for kind in Kind.allCases where unavailable.contains(kind) || excluded.contains(kind) {
+                let url = home.appendingPathComponent(kind.directory).resolvingSymlinksInPath()
+                notes.append(Note(kind.rawValue, url, unavailable.contains(kind) ? "未测得" : "已保护", kind.effect))
+            }
+        }
         return Plan(items: idle.filter { !unavailable.contains($0.kind) }, unavailable: unavailable,
-                    protected: excluded, limited: items.count == limit, mole: mole)
+                    protected: excluded, limited: limited, mole: mole, notes: notes)
     }
 
     func apply(_ plan: Plan, now: Date = Date(),
                remove: (Int32, String, Int32) -> Int32 = { unlinkat($0, $1, $2) }) -> SpaceCleanup.DiskOutcome {
-        guard !plan.expired, !plan.items.isEmpty else { return .failed }
+        guard !plan.expired, !plan.items.isEmpty, Set(plan.items.map(\.device)).count == 1 else { return .failed }
         var removed = 0
         for batch in batches(plan.items) {
-            guard !Task.isCancelled, !plan.expired, let busy = try? busyInodes(batch) else { break }
+            guard !Task.isCancelled, !plan.expired else { break }
             guard let rules = try? protections() else { return removed == 0 ? .failed : .skipped(plan.items.count - removed) }
+            let allowed = approvedProjects(batch, rules: rules)
+            guard let busy = try? busyInodes(batch), (try? protections()) == rules else { break }
             for item in batch where !busy.contains(item.inode) {
                 guard !Task.isCancelled, !plan.expired else { break }
-                try? withDirectory(item.parent) { fd, directory in
+                let engine = DiskCleanup(home: item.base)
+                if item.kind.project {
+                    guard allowed.contains(item.path), engine.projectFileValid(item.kind, parent: item.parent, name: item.name) else { continue }
+                } else if item.base != home { continue }
+                guard Volume(item.base) == item.volume else { continue }
+                try? engine.withDirectory(item.parent) { fd, directory in
                     var flags: Int32 = 0
                     if #available(macOS 26, *) {
                         flags = AT_NODELETEBUSY
                     } else {
                         var pid: pid_t = 0
-                        let path = home.path + "/" + item.relativePath
+                        let path = item.path
                         guard proc_listpidspath(UInt32(PROC_ALL_PIDS), 0, path, 0, &pid,
                                                Int32(MemoryLayout<pid_t>.size)) == 0 else { return }
                     }
-                    guard candidate(item.kind, parent: item.parent, name: item.name, fd: fd, directory: directory,
-                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules) == item else { return }
+                    guard engine.candidate(item.kind, parent: item.parent, name: item.name, fd: fd, directory: directory,
+                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: item.volume) == item else { return }
                     var current = stat()
                     guard fstatat(fd, item.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
                           current.st_dev == item.device, current.st_ino == item.inode,

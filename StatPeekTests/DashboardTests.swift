@@ -13,7 +13,8 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(enabled.items.first?.state, .on)
         XCTAssertEqual(enabled.items.first?.title, "每天 04:30 清理开发缓存")
         XCTAssertNotNil(enabled.item(withTitle: "查看上次清理日志…"))
-        XCTAssertTrue(enabled.items.last?.title.contains("ZY的App工坊") == true)
+        XCTAssertTrue(enabled.items.contains { $0.title.contains("ZY的App工坊") })
+        XCTAssertEqual(enabled.items.last?.view?.accessibilityIdentifier(), "settings-signature")
         XCTAssertNotNil(enabled.item(withTitle: "仅在 StatPeek 运行时执行，错过后补做"))
         XCTAssertNil(enabled.item(withTitle: "允许 StatPeek 在后台运行…"))
         XCTAssertEqual(CacheCare.command(["--daily-cache-care"]), 64)
@@ -107,7 +108,16 @@ final class DashboardTests: XCTestCase {
         let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: { $0.isVisible }))
         child.ignoresMouseEvents = true
         let confirm = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "confirm-cleanup" } as? NSButton)
-        for _ in 0..<2 { XCTAssertTrue(confirm.sendAction(confirm.action, to: confirm.target)) }
+        XCTAssertFalse(confirm.isEnabled)
+        let toggle = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-item" } as? NSButton)
+        toggle.state = .on
+        XCTAssertTrue(toggle.sendAction(toggle.action, to: toggle.target))
+        XCTAssertTrue(confirm.isEnabled)
+        XCTAssertTrue(confirm.sendAction(confirm.action, to: confirm.target))
+        XCTAssertEqual(count, 0)
+        let final = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "confirm-cleanup" } as? NSButton)
+        XCTAssertTrue(final !== confirm)
+        for _ in 0..<2 { XCTAssertTrue(final.sendAction(final.action, to: final.target)) }
         XCTAssertFalse(button.isEnabled)
         XCTAssertEqual(status.stringValue, "清理中…")
         for _ in 0..<100 where count == 0 { try await Task.sleep(for: .milliseconds(10)) }
@@ -160,20 +170,68 @@ final class DashboardTests: XCTestCase {
         let view = try XCTUnwrap(child.contentView)
         for _ in 0..<200 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(try button(view, "confirm-cleanup").isEnabled)
-        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextView)?.string.contains("Homebrew") == true })
+        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextField)?.stringValue.contains("Homebrew") == true })
         settings.scanWithMole = {
             try DiskCleanup(home: home).scan(now: .now.addingTimeInterval(31 * 86400), mole: mockMole(home, [file.path]))
         }
         press(try button(view, "mole-preview"))
         XCTAssertFalse(try button(view, "confirm-cleanup").isEnabled)
         for _ in 0..<200 where !action.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextView)?.string.contains("22.97GB") == true })
-        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextView)?.string.contains("16.4KB") == true })
+        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextField)?.stringValue.contains("22.97GB") == true })
+        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextField)?.stringValue.contains("16.4KB") == true })
+        XCTAssertEqual(calls, 0)
+        XCTAssertFalse(try button(view, "confirm-cleanup").isEnabled)
+        let toggle = try button(view, "cleanup-item")
+        toggle.state = .on
+        press(toggle)
+        press(try button(view, "confirm-cleanup"))
         XCTAssertEqual(calls, 0)
         press(try button(view, "confirm-cleanup"))
         for _ in 0..<100 where calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(calls, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor
+    func testSwitchVolumeAndRefreshDiscardHiddenChoices() throws {
+        let home = try isolatedCleanupHome()
+        let root = home.appendingPathComponent(DiskCleanup.Kind.npm.directory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        for i in 0...1 {
+            try Data(repeating: 3, count: 4096).write(to: root.appendingPathComponent("2026-01-12T11_10_01_345Z-debug-\(i).log"))
+        }
+        let plan = try DiskCleanup(home: home).scan(now: .now.addingTimeInterval(31 * 86400))
+        let review = CleanupReview(plan: plan)
+        func control(_ id: String) throws -> NSControl {
+            try XCTUnwrap(descendants(review.view).first { $0.accessibilityIdentifier() == id } as? NSControl)
+        }
+        func select() throws {
+            let check = try XCTUnwrap(try control("cleanup-item") as? NSButton)
+            XCTAssertEqual(check.state, .off)
+            check.state = .on
+            XCTAssertTrue(check.sendAction(check.action, to: check.target))
+            XCTAssertTrue(try control("confirm-cleanup").isEnabled)
+        }
+        func change(_ i: Int) throws {
+            let drives = try XCTUnwrap(try control("cleanup-volumes") as? NSSegmentedControl)
+            drives.selectedSegment = i
+            XCTAssertTrue(drives.sendAction(drives.action, to: drives.target))
+            XCTAssertFalse(try control("confirm-cleanup").isEnabled)
+        }
+        try select()
+        XCTAssertNil(review.approvedPlan)
+        try change(1)
+        XCTAssertFalse(descendants(review.view).contains { $0.accessibilityIdentifier() == "cleanup-item" })
+        try change(0)
+        try select()
+        let verify = try control("confirm-cleanup")
+        XCTAssertTrue(verify.sendAction(verify.action, to: verify.target))
+        XCTAssertEqual(review.approvedPlan?.items.count, 1)
+        XCTAssertFalse(try control("cleanup-volumes").isEnabled)
+        review.update(plan: plan)
+        XCTAssertNil(review.approvedPlan)
+        XCTAssertFalse(try control("confirm-cleanup").isEnabled)
     }
 
     @MainActor

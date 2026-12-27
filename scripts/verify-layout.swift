@@ -79,8 +79,8 @@ struct LayoutVerification {
             window.appearance = NSAppearance(named: .aqua)
             defer { presentation.close(); controller.dashboardClosed() }
             controller.prepareToShow(availableHeight: 1378)
-            let area = NSRect(x: origin.x + 430, y: origin.y + 40, width: 430, height: controller.view.frame.height + 12)
-            let anchor = NSRect(x: origin.x + 640, y: area.maxY, width: 107, height: 24)
+            let area = NSRect(x: origin.x + 535, y: origin.y + 40, width: 430, height: controller.view.frame.height + 12)
+            let anchor = NSRect(x: origin.x + 745, y: area.maxY, width: 107, height: 24)
             presentation.toggle(anchor: anchor, visibleFrame: area, activate: false)
             func capture(_ number: Int, _ name: String, _ panel: NSWindow) throws {
                 panel.ignoresMouseEvents = true
@@ -114,12 +114,18 @@ struct LayoutVerification {
             }
             precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             try capture(2, "scanning", child)
-            while !info.isEnabled && Date().timeIntervalSince(begin) < 165 {
+            while !info.isEnabled && Date().timeIntervalSince(begin) < 225 {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.15))
             }
             try capture(3, "result", child)
-            precondition(descendants(child.contentView!).contains { ($0 as? NSTextView)?.string.contains("Mole 预扫描") == true })
-            let report: [String: Any] = ["seconds": Date().timeIntervalSince(begin), "confirmed": false]
+            precondition(descendants(child.contentView!).contains { ($0 as? NSTextField)?.stringValue.contains("Mole 预扫描") == true })
+            let elapsed = Date().timeIntervalSince(begin)
+            let selector = descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-volumes" } as! NSSegmentedControl
+            selector.selectedSegment = 1
+            precondition(selector.sendAction(selector.action, to: selector.target))
+            precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
+            try capture(4, "external", child)
+            let report: [String: Any] = ["seconds": elapsed, "confirmed": false]
             try JSONSerialization.data(withJSONObject: report).write(to: output.appendingPathComponent("result.json"))
             return
         }
@@ -136,8 +142,8 @@ struct LayoutVerification {
             for limit: CGFloat in [1378, 736, 568, 448] {
                 presentation.close()
                 controller.prepareToShow(availableHeight: limit)
-                let area = NSRect(x: origin.x + 430, y: origin.y + 40, width: 430, height: controller.view.frame.height + 12)
-                let anchor = NSRect(x: origin.x + 640, y: area.maxY, width: 107, height: 24)
+                let area = NSRect(x: origin.x + 535, y: origin.y + 40, width: 430, height: controller.view.frame.height + 12)
+                let anchor = NSRect(x: origin.x + 745, y: area.maxY, width: 107, height: 24)
                 presentation.toggle(anchor: anchor, visibleFrame: area, activate: false)
                 precondition(target.visibleFrame.contains(window.frame))
                 let maximumOffset = max(0, document.frame.height - scroll.contentView.bounds.height)
@@ -181,22 +187,39 @@ struct LayoutVerification {
                         let child = window.childWindows!.first(where: \.isVisible)!
                         child.ignoresMouseEvents = true
                         precondition(target.visibleFrame.contains(child.frame) && !NSApp.isActive)
-                        precondition(descendants(child.contentView!).contains { ($0 as? NSTextView)?.string.contains("debug-0.log") == true })
-                        sequence += 1
-                        let detail: [String: Any] = ["sequence": sequence, "name": name + "-review", "window": child.windowNumber]
-                        try JSONSerialization.data(withJSONObject: detail).write(to: output.appendingPathComponent("state.json"), options: .atomic)
-                        let ack = output.appendingPathComponent("ack-\(sequence)")
-                        while !FileManager.default.fileExists(atPath: ack.path), Date() < timeout {
-                            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                        precondition(descendants(child.contentView!).contains { ($0 as? NSTextField)?.stringValue.contains("debug-0.log") == true })
+                        func captureReview(_ suffix: String) throws {
+                            RunLoop.main.run(until: Date().addingTimeInterval(0.18))
+                            precondition(!NSApp.isActive && !child.isKeyWindow && !child.isMainWindow)
+                            sequence += 1
+                            let detail: [String: Any] = ["sequence": sequence, "name": name + suffix, "window": child.windowNumber]
+                            try JSONSerialization.data(withJSONObject: detail).write(to: output.appendingPathComponent("state.json"), options: .atomic)
+                            let ack = output.appendingPathComponent("ack-\(sequence)")
+                            while !FileManager.default.fileExists(atPath: ack.path), Date() < timeout {
+                                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                            }
                         }
+                        try captureReview("-review")
+                        func action(_ id: String) -> NSButton {
+                            descendants(child.contentView!).first { $0.accessibilityIdentifier() == id } as! NSButton
+                        }
+                        let check = action("cleanup-item")
+                        precondition(check.state == .off && !action("confirm-cleanup").isEnabled)
+                        check.state = .on
+                        precondition(check.sendAction(check.action, to: check.target))
+                        try captureReview("-selected")
+                        let review = action("confirm-cleanup")
+                        precondition(review.isEnabled && review.sendAction(review.action, to: review.target))
+                        precondition(action("confirm-cleanup") !== review)
+                        try captureReview("-confirm")
                         window.cancelOperation(nil)
                         precondition(!child.isVisible && window.isVisible)
                     }
                 }
             }
             presentation.close()
-            let anchor = NSRect(x: origin.x + 640, y: origin.y + 700, width: 107, height: 24)
-            let area = NSRect(x: origin.x + 430, y: origin.y + 80, width: 600, height: 700)
+            let anchor = NSRect(x: origin.x + 745, y: origin.y + 700, width: 107, height: 24)
+            let area = NSRect(x: origin.x + 535, y: origin.y + 80, width: 600, height: 700)
             for click in 1...500 {
                 let stale = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 0, y: 0), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,

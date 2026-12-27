@@ -185,6 +185,72 @@ final class DiskCleanupTests: XCTestCase {
         }
     }
 
+    func testProjectTiersRequireIgnoredFilesWithCleanSourceAndRevalidate() throws {
+        try fixture { engine, _ in
+            let base = engine.home.appendingPathComponent("Projects/Test")
+            func write(_ path: String) throws {
+                let file = base.appendingPathComponent(path)
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(repeating: 1, count: 8192).write(to: file)
+            }
+            let config = engine.home.appendingPathComponent(".config/mole")
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            try Data("~/Projects\n".utf8).write(to: config.appendingPathComponent("purge_paths"))
+            try write("pubspec.yaml")
+            try write("src/module.py")
+            try write("src/keep.py")
+            try write("src/__pycache__/keep.cpython-311.pyc")
+            func git(_ args: [String]) throws {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                p.currentDirectoryURL = base
+                p.arguments = ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+                               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + args
+                p.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+                try p.run()
+                p.waitUntilExit()
+                XCTAssertEqual(p.terminationStatus, 0)
+            }
+            try git(["init", "-q"])
+            try git(["add", "-f", "."])
+            try Data("build/\nsrc/__pycache__/\n.ruff_cache/\n".utf8).write(to: base.appendingPathComponent(".gitignore"))
+            try git(["add", ".gitignore"])
+            try git(["commit", "-qm", "fixture"])
+            let flutter = String(repeating: "b", count: 32) + ".cache.dill.track.dill"
+            let pyc = "module.cpython-311.pyc"
+            for file in ["src/__pycache__/" + pyc, "src/__pycache__/missing.cpython-311.pyc",
+                         "build/test_cache/build/" + flutter, "build/test_cache/build/original.dart",
+                         "build/test_cache/build/key.p12", "build/test_cache/build/app.dSYM/Contents/" + flutter,
+                         "build/app/intermediates/dex/debug/mergeExtDexDebug/classes.dex",
+                         "build/app/outputs/apk/release/app-release.apk", ".ruff_cache/0.17.8/356"] {
+                try write(file)
+            }
+            let mole = try mockMole(engine.home, [])
+            XCTAssertTrue(try engine.scan(now: future).items.isEmpty)
+            XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
+            let plan = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(Set(plan.items.map(\.name)), [pyc, flutter, "356", "classes.dex"])
+            XCTAssertTrue(plan.notes.contains { $0.path.hasSuffix("/build/app/outputs") })
+            XCTAssertNil(plan.selecting([]))
+            XCTAssertNil(plan.selecting([plan.items.count]))
+            let index = try XCTUnwrap(plan.items.firstIndex { $0.name == pyc })
+            let subset = try XCTUnwrap(plan.selecting([index]))
+            XCTAssertEqual(subset.checked, plan.checked)
+            var names = [String]()
+            XCTAssertEqual(engine.apply(subset, now: future) { _, name, _ in names.append(name); return 0 }, .completed)
+            XCTAssertEqual(names, [pyc])
+            try Data("~/Projects\n".utf8).write(to: config.appendingPathComponent("whitelist"))
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(4))
+            let locked = try engine.scan(now: future, mole: mole)
+            XCTAssertTrue(locked.items.isEmpty)
+            XCTAssertTrue(locked.notes.contains { $0.path.hasSuffix(pyc) && $0.reason.contains("保护名单") })
+            try Data().write(to: config.appendingPathComponent("whitelist"))
+            try Data("changed".utf8).write(to: base.appendingPathComponent("src/module.py"))
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(4))
+            XCTAssertTrue(fm.fileExists(atPath: base.appendingPathComponent("src/__pycache__/" + pyc).path))
+        }
+    }
+
     func testGeneratedNameRestrictions() {
         XCTAssertFalse(DiskCleanup.Kind.bottles.matches("notes.tar.gz"))
         XCTAssertTrue(DiskCleanup.Kind.bottles.matches(String(repeating: "a", count: 64) + "--tool-1.0.arm64.bottle.tar.gz"))

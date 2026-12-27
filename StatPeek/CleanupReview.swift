@@ -29,17 +29,35 @@ extension NSButton {
     }
 }
 
-/// The contents and confirmation action share the same immutable scan.
+private final class ReviewSurface: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.withAlphaComponent(0.86).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 16, yRadius: 16).fill()
+    }
+}
+
+private final class ReviewList: NSView {
+    override var isFlipped: Bool { true }
+}
+
 @MainActor
 final class CleanupReview: NSViewController {
     private(set) var plan: DiskCleanup.Plan?
     private var scanning = false
     private var failure: String?
+    private var external = false
+    private var selected = IndexSet()
+    private var confirming = false
+    private var page = 0
+    private let pageSize = 24
+    private var summary = NSTextField()
+    private var confirm = NSButton()
     var onDeepScan: (() -> Void)?
     var onStop: (() -> Void)?
     var onRescan: (() -> Void)?
     var onConfirm: (() -> Void)?
     var onCancel: (() -> Void)?
+    var approvedPlan: DiskCleanup.Plan? { confirming ? plan?.selecting(selected) : nil }
 
     init(plan: DiskCleanup.Plan?, failure: String? = nil) {
         self.plan = plan
@@ -49,185 +67,245 @@ final class CleanupReview: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 344, height: 436))
+        view = ReviewSurface(frame: NSRect(x: 0, y: 0, width: 432, height: 510))
         render()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
         if scanning { onStop?() }
+        selected.removeAll()
+        confirming = false
     }
 
     func update(plan: DiskCleanup.Plan?, scanning: Bool = false, failure: String? = nil) {
         self.plan = plan
         self.scanning = scanning
         self.failure = failure
-        view.subviews.forEach { $0.removeFromSuperview() }
-        render()
+        reset()
+    }
+
+    private func reset() {
+        selected.removeAll()
+        confirming = false
+        page = 0
+        if isViewLoaded { render() }
+    }
+
+    @discardableResult
+    private func label(_ text: String, _ frame: NSRect, _ size: CGFloat = 12,
+                       _ weight: NSFont.Weight = .regular, _ color: NSColor = .labelColor,
+                       in parent: NSView? = nil) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: size, weight: weight)
+        field.textColor = color
+        field.lineBreakMode = .byTruncatingMiddle
+        field.frame = frame
+        (parent ?? view).addSubview(field)
+        return field
+    }
+
+    @discardableResult
+    private func button(_ title: String, _ symbol: String, _ id: String, _ action: Selector,
+                        _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, tint: NSColor = .systemBlue) -> NSButton {
+        let b = NSButton.capsule(title, symbol: symbol, frame: NSRect(x: x, y: y, width: width, height: 30), tint: tint)
+        b.target = self
+        b.action = action
+        b.setAccessibilityIdentifier(id)
+        view.addSubview(b)
+        return b
+    }
+
+    private struct Row {
+        let group: String
+        let title: String
+        let path: String
+        let amount: String
+        let effect: String
+        var index: Int?
+    }
+
+    private func rows(_ plan: DiskCleanup.Plan) -> [Row] {
+        var rows = [Row]()
+        for review in [false, true] {
+            for (index, item) in plan.items.enumerated() where item.volume.external == external &&
+                item.kind.needsReview == review && (!confirming || selected.contains(index)) {
+                rows.append(Row(group: review ? "需复核" : "可重建", title: item.kind.rawValue,
+                                path: item.path, amount: DiskFormatter.format(bytes: item.bytes) + "B",
+                                effect: item.kind.effect, index: index))
+            }
+        }
+        guard !confirming else { return rows }
+        for note in plan.notes where note.volume.external == external {
+            rows.append(Row(group: note.group, title: note.title, path: note.path,
+                            amount: note.amount, effect: note.reason))
+        }
+        if !external && plan.mole == nil {
+            for kind in DiskCleanup.Kind.allCases where !kind.project &&
+                (plan.unavailable.contains(kind) || plan.protected.contains(kind)) {
+                rows.append(Row(group: "未纳入", title: kind.rawValue, path: "~/" + kind.directory,
+                                amount: plan.unavailable.contains(kind) ? "无法检查" : "已保护",
+                                effect: "未核定可清理大小。 " + kind.effect))
+            }
+        }
+        return rows
     }
 
     private func render() {
-        let title = NSTextField(labelWithString: "清理范围")
-        title.font = .systemFont(ofSize: 16, weight: .semibold)
-        title.frame = NSRect(x: 16, y: 391, width: 90, height: 26)
-        view.addSubview(title)
-        let summary = NSTextField(labelWithString: "")
-        summary.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        summary.alignment = .right
-        summary.frame = NSRect(x: 108, y: 393, width: 218, height: 21)
-        summary.stringValue = plan.map {
-            let prefix = $0.partial ? "部分可查 · " : ""
-            return prefix + "\($0.items.count) 项 · 约 \($0.amount)"
-        } ?? "无法检查"
-        if scanning { summary.stringValue = "正在预扫描…" }
-        if failure != nil { summary.stringValue = "深度扫描未完成" }
-        view.addSubview(summary)
+        view.subviews.forEach { $0.removeFromSuperview() }
+        let headline = confirming ? "确认所选文件" : scanning ? "正在预扫描…" :
+            failure != nil ? "深度扫描未完成" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
+        label(headline, .init(x: 18, y: 466, width: 212, height: 26), 17, .semibold)
+        if !confirming {
+            button(scanning ? "停止扫描" : "Mole 深度扫描", scanning ? "stop.circle" : "sparkle.magnifyingglass",
+                   "mole-preview", #selector(deepScan), 258, 462, 158)
+        }
+        let volumes = NSSegmentedControl(labels: ["内置盘", "外接盘"], trackingMode: .selectOne,
+                                         target: self, action: #selector(changeVolume(_:)))
+        volumes.frame = NSRect(x: 15, y: 420, width: 402, height: 32)
+        volumes.selectedSegment = external ? 1 : 0
+        volumes.setAccessibilityIdentifier("cleanup-volumes")
+        volumes.isEnabled = !confirming && plan != nil
+        for i in 0...1 {
+            let items = plan?.items.filter { $0.volume.external == (i == 1) } ?? []
+            let bytes = items.reduce(Int64.zero) { $0 + $1.bytes }
+            let amount = bytes == 0 ? "0 B" : DiskFormatter.format(bytes: bytes) + "B"
+            let suffix = plan == nil ? "" : " · 可选 " + amount
+            volumes.setLabel((i == 0 ? "内置盘" : "外接盘") + suffix, forSegment: i)
+            volumes.setImage(NSImage(systemSymbolName: i == 0 ? "internaldrive" : "externaldrive", accessibilityDescription: nil), forSegment: i)
+            volumes.setWidth(194, forSegment: i)
+        }
+        view.addSubview(volumes)
 
-        let deep = NSButton.capsule(scanning ? "停止扫描" : "Mole 深度扫描",
-            symbol: scanning ? "stop.circle" : "sparkle.magnifyingglass",
-            frame: NSRect(x: 14, y: 350, width: 152, height: 30), tint: .systemBlue)
-        deep.target = self
-        deep.action = #selector(deepScan)
-        deep.setAccessibilityIdentifier("mole-preview")
-        deep.toolTip = "按需运行 Mole 只读检查，不会请求管理员权限。"
-        view.addSubview(deep)
-        let mode = NSTextField(labelWithString: scanning ? "关闭详情即可停止" :
-            (failure != nil ? "可重试" : plan == nil ? "检查失败" : plan?.mole == nil ? "快速检查" : "已完成深度扫描"))
-        mode.textColor = .secondaryLabelColor
-        mode.font = .systemFont(ofSize: 12)
-        mode.alignment = .right
-        mode.frame = NSRect(x: 172, y: 355, width: 154, height: 20)
-        view.addSubview(mode)
-        let divider = NSBox(frame: NSRect(x: 16, y: 339, width: 312, height: 1))
-        divider.boxType = .separator
-        view.addSubview(divider)
-
-        let scroll = NSTextView.scrollableTextView()
-        scroll.frame = NSRect(x: 12, y: 113, width: 320, height: 221)
+        let all = plan.map(rows) ?? []
+        let pages = max(1, (all.count + pageSize - 1) / pageSize)
+        let scroll = NSScrollView(frame: .init(x: 14, y: 108, width: 404, height: 302))
         scroll.drawsBackground = false
-        scroll.borderType = .noBorder
         scroll.hasVerticalScroller = true
-        let list = scroll.documentView as! NSTextView
-        list.drawsBackground = false
-        list.isEditable = false
-        list.isSelectable = true
+        let list = ReviewList(frame: NSRect(x: 0, y: 0, width: 384, height: 302))
         list.setAccessibilityIdentifier("disk-impact-list")
-        list.textStorage?.setAttributedString(contents())
+        scroll.documentView = list
         view.addSubview(scroll)
-
-        let hint = NSTextField(wrappingLabelWithString: scanning || failure != nil
-            ? "本次尚未生成可清理清单，不会删除文件。"
-            : plan == nil
-            ? "无法读取保护名单，已暂停清理。请检查 ~/.config/mole/whitelist。"
-            : plan?.items.isEmpty == true
-            ? "本次没有可删除的文件。目录占用仅供参考，不会清空整个目录。"
-            : "确认后永久删除清单内闲置超过 30 天的文件。占用或变化的文件会跳过，目录占用不计入清理。")
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        hint.frame = NSRect(x: 16, y: 57, width: 312, height: 46)
-        view.addSubview(hint)
-
-        let rescan = NSButton.capsule("快速检查", symbol: "arrow.clockwise", frame: NSRect(x: 14, y: 14, width: 102, height: 30))
-        rescan.isEnabled = !scanning
-        rescan.target = self
-        rescan.action = #selector(rescanFiles)
-        rescan.setAccessibilityIdentifier("rescan-cleanup")
-        view.addSubview(rescan)
-        let cancel = NSButton.capsule("取消", symbol: "xmark", frame: NSRect(x: 128, y: 14, width: 80, height: 30))
-        cancel.target = self
-        cancel.action = #selector(cancelReview)
-        view.addSubview(cancel)
-        let confirm = NSButton.capsule("确认清理", symbol: "trash", frame: NSRect(x: 216, y: 14, width: 114, height: 30), tint: .systemRed)
-        confirm.target = self
-        confirm.action = #selector(confirmFiles(_:))
-        confirm.setAccessibilityIdentifier("confirm-cleanup")
-        confirm.isEnabled = plan?.items.isEmpty == false && plan?.expired == false
-        view.addSubview(confirm)
+        var y: CGFloat = 0
+        var last = ""
+        for row in all.dropFirst(page * pageSize).prefix(pageSize) {
+            if last != row.group {
+                last = row.group
+                let color: NSColor = row.index == nil ? .secondaryLabelColor : last == "可重建" ? .systemGreen : .systemOrange
+                label(last, .init(x: 4, y: y + 5, width: 370, height: 20), 12, .semibold, color, in: list)
+                y += 30
+            }
+            if let index = row.index, !confirming {
+                let toggle = NSButton(checkboxWithTitle: "", target: self, action: #selector(selectItem(_:)))
+                toggle.frame = .init(x: 3, y: y, width: 22, height: 22)
+                toggle.tag = index
+                toggle.state = selected.contains(index) ? .on : .off
+                toggle.isEnabled = plan?.expired == false
+                toggle.setAccessibilityIdentifier("cleanup-item")
+                toggle.setAccessibilityLabel([row.title, row.amount, row.path, row.effect].joined(separator: "，"))
+                list.addSubview(toggle)
+            } else {
+                let symbol = row.index == nil ? "lock.fill" : "checkmark.circle.fill"
+                let icon = NSImageView(frame: .init(x: 4, y: y + 2, width: 18, height: 16))
+                icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: row.index == nil ? "保留" : "已选")
+                icon.contentTintColor = row.index == nil ? .tertiaryLabelColor : .controlAccentColor
+                list.addSubview(icon)
+            }
+            label(row.title, .init(x: 28, y: y + 1, width: 244, height: 19), 13, .medium, in: list)
+            let amount = label(row.amount, .init(x: 272, y: y + 1, width: 110, height: 19), 13, .medium, in: list)
+            amount.alignment = .right
+            if let index = row.index, let plan { amount.toolTip = "\(plan.items[index].bytes) 字节" }
+            y += 22
+            for (offset, text) in [row.path, row.effect].enumerated() {
+                let field = NSTextField(wrappingLabelWithString: text)
+                field.font = .systemFont(ofSize: offset == 0 ? 11 : 12)
+                field.textColor = offset == 0 ? .dashboardSecondaryLabel : .labelColor
+                field.isSelectable = true
+                field.lineBreakMode = .byCharWrapping
+                let height = ceil(field.cell!.cellSize(forBounds: .init(x: 0, y: 0, width: 354, height: 2000)).height) + 2
+                field.frame = .init(x: 28, y: y, width: 354, height: height)
+                field.toolTip = text
+                list.addSubview(field)
+                y += height + 1
+            }
+            let line = NSBox(frame: .init(x: 28, y: y + 6, width: 354, height: 1))
+            line.boxType = .separator
+            list.addSubview(line)
+            y += 16
+        }
+        list.setFrameSize(.init(width: 384, height: max(302, y)))
+        if all.isEmpty {
+            let message = failure ?? (scanning ? "正在只读检查缓存与项目占用。关闭详情即可停止，不会删除文件。" :
+                plan == nil ? "无法读取保护名单，已暂停清理。请检查 ~/.config/mole/whitelist。" :
+                "本轮没有此磁盘的候选文件。深度扫描仅检查已配置位置，近 30 天有活动的文件会保留。")
+            let field = NSTextField(wrappingLabelWithString: message)
+            field.frame = .init(x: 22, y: 78, width: 340, height: 110)
+            field.alignment = .center
+            field.textColor = .secondaryLabelColor
+            list.addSubview(field)
+        }
+        summary = label("", .init(x: 18, y: 80, width: 254, height: 20), 13, .medium)
+        if pages > 1 {
+            button("", "chevron.left", "previous-page", #selector(previous), 271, 76, 36).isEnabled = page > 0
+            label("\(page + 1) / \(pages)", .init(x: 307, y: 80, width: 72, height: 20)).alignment = .center
+            button("", "chevron.right", "next-page", #selector(nextPage), 379, 76, 36).isEnabled = page + 1 < pages
+        }
+        let readOnly = plan?.mole != nil && !all.isEmpty && all.allSatisfy { $0.index == nil }
+        let hint = confirming ? "将永久删除上列已选文件。占用、变化或受保护的文件会跳过。" :
+            scanning || failure != nil ? "尚未生成清单，不会执行清理。" :
+            plan?.partial == true ? "仅展示已核验的部分结果。未查明的文件不会清理。" :
+            readOnly ? "此盘仅有受保护或未通过核验的项目。目录与子项占用不累加。" :
+            "仅可勾选闲置超过 30 天的文件。切换磁盘会清空选择。"
+        label(hint, .init(x: 18, y: 56, width: 398, height: 20), 11, .regular, .secondaryLabelColor)
+        button(confirming ? "返回修改" : "快速检查", confirming ? "chevron.backward" : "arrow.clockwise",
+               "rescan-cleanup", #selector(rescanFiles), 14, 14, 111).isEnabled = !scanning
+        button("取消", "xmark", "cancel-review", #selector(cancelReview), 190, 14, 82)
+        confirm = button(confirming ? "确认清理" : "核对所选", confirming ? "trash" : "checklist",
+                         "confirm-cleanup", #selector(confirmFiles(_:)), 280, 14, 136, tint: confirming ? .systemRed : .systemBlue)
+        updateSelection()
     }
 
-    private func contents() -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        func add(_ text: String, heading: Bool = false) {
-            result.append(NSAttributedString(string: text + "\n", attributes: [
-                .font: NSFont.systemFont(ofSize: heading ? 13 : 11, weight: heading ? .semibold : .regular),
-                .foregroundColor: heading ? NSColor.labelColor : NSColor.dashboardSecondaryLabel
-            ]))
-        }
-        if scanning {
-            add("正在检查本机缓存", heading: true)
-            add("Mole 只读预扫描可能需要一两分钟。完成后会逐项核对文件身份、保护名单与占用情况。")
-            return result
-        }
-        if let failure {
-            add("深度扫描未完成", heading: true)
-            add(failure)
-            return result
-        }
-        guard let plan else {
-            add("未生成清理清单", heading: true)
-            return result
-        }
-        if plan.items.isEmpty {
-            add(plan.partial ? "部分位置无法检查" : "暂无可安全清理的文件", heading: true)
-            add("已排除保护名单内、使用中或近 30 天有活动的文件。\n")
-        } else {
-            add("可清理文件", heading: true)
-        }
-        if plan.limited { add("每次最多检查 512 个候选文件。本次仅处理以下项目。") }
-        let grouped = Dictionary(grouping: plan.items, by: \.kind)
-        for kind in DiskCleanup.Kind.allCases where grouped[kind] != nil {
-            let items = grouped[kind] ?? []
-            let amount = DiskFormatter.format(bytes: items.reduce(0) { $0 + $1.bytes }) + "B"
-            add(kind.rawValue + "    \(items.count) 项 · \(amount)", heading: true)
-            add("~/" + kind.directory)
-            add(kind.effect)
-            for item in items {
-                let file = item.relativePath.dropFirst(kind.directory.count + 1)
-                add("• \(file)   \(DiskFormatter.format(bytes: item.bytes))B")
-            }
-            add("")
-        }
-        if let mole = plan.mole {
-            let added = plan.items.filter { $0.kind.requiresMole }.count
-            add("Mole 预扫描 · 额外可清理 \(added) 项", heading: true)
-            add("仅检查用户文件。受隔离限制，无法确认应用是否空闲时会保留其缓存。")
-            if !mole.hints.isEmpty {
-                add("\n目录占用 · 不计入清理", heading: true)
-                for hint in mole.hints { add(hint) }
-            }
-            let included = Set(plan.items.map(\.relativePath))
-            let other = mole.entries.filter { !included.contains($0.relative) }
-            if !other.isEmpty {
-                add("\n其他路径 · 不整项清理", heading: true)
-                for entry in other.prefix(80) {
-                    let size = entry.estimate.map { $0 == 0 ? "  0 B" : "  约 " + DiskFormatter.format(bytes: $0) + "B" } ?? ""
-                    add("• ~/" + entry.relative + size)
-                }
-                if other.count > 80 { add("另有 \(other.count - 80) 条参考路径未展示。") }
-            }
-            add("")
-        }
-        let skipped = DiskCleanup.Kind.allCases.filter {
-            grouped[$0] == nil && (!$0.requiresMole || plan.unavailable.contains($0) || plan.protected.contains($0))
-        }
-        if !skipped.isEmpty { add("未纳入清理", heading: true) }
-        for kind in skipped {
-            let state = plan.unavailable.contains(kind) ? "无法检查" : plan.protected.contains(kind) ? "已保护" :
-                plan.limited ? "本批无候选" : "无待清理项"
-            add(kind.rawValue + "  ·  " + state)
-            add("~/" + kind.directory + "\n")
-        }
-        return result
+    private func updateSelection() {
+        let approval = plan?.selecting(selected)
+        confirm.isEnabled = approval != nil && !scanning
+        summary.stringValue = plan?.expired == true ? "清单已过期，请重新检查" : plan == nil ? "" :
+            selected.isEmpty && plan?.mole != nil && plan?.items.contains(where: { $0.volume.external == external }) == false
+            ? "仅查看 · \(plan?.notes.filter { $0.volume.external == external }.count ?? 0) 项" :
+            "已选 \(selected.count) 项 · \(approval?.amount ?? "0 B")"
     }
 
-    @objc private func deepScan() {
-        if scanning { onStop?() } else { onDeepScan?() }
+    @objc private func changeVolume(_ sender: NSSegmentedControl) {
+        guard sender.isEnabled, sender.superview === view else { return }
+        external = sender.selectedSegment == 1
+        reset()
     }
 
+    @objc private func selectItem(_ sender: NSButton) {
+        guard sender.isDescendant(of: view), sender.isEnabled, !confirming else { return }
+        if sender.state == .on {
+            var next = selected
+            next.insert(sender.tag)
+            guard plan?.selecting(next) != nil else {
+                sender.state = .off
+                summary.stringValue = plan?.expired == true ? "清单已过期，请重新检查" : "请先完成当前磁盘的清理"
+                return
+            }
+            selected = next
+        } else { selected.remove(sender.tag) }
+        updateSelection()
+    }
+
+    @objc private func previous() { page = max(0, page - 1); render() }
+    @objc private func nextPage() { page += 1; render() }
+    @objc private func deepScan() { if scanning { onStop?() } else { onDeepScan?() } }
     @objc private func cancelReview() { onCancel?() }
-    @objc private func rescanFiles() { onRescan?() }
+    @objc private func rescanFiles() {
+        if confirming { confirming = false; page = 0; render() } else { onRescan?() }
+    }
     @objc private func confirmFiles(_ sender: NSButton) {
-        guard sender.superview === view, sender.isEnabled, !scanning else { return }
-        onConfirm?()
+        guard sender === confirm, sender.isEnabled, !scanning else { return }
+        guard plan?.selecting(selected) != nil else { reset(); return }
+        if confirming { sender.isEnabled = false; onConfirm?() }
+        else { confirming = true; page = 0; render() }
     }
 }

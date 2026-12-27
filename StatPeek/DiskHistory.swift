@@ -22,8 +22,10 @@ struct DiskSample: Equatable, Identifiable {
 }
 
 enum DiskSpaceReader {
-    static func read(at date: Date) -> DiskSample? {
-        reading(at: date)?.sample
+    static func read(at date: Date) -> DiskSample? { reading(at: date)?.sample }
+
+    static func read(at date: Date, volumeAt url: URL) -> DiskSample? {
+        reading(at: date, volumeAt: url)?.sample
     }
 
     static func snapshot() -> (capacity: DiskCapacity, volumeID: String)? {
@@ -33,8 +35,7 @@ enum DiskSpaceReader {
         return (capacity, reading.sample.volumeID)
     }
 
-    private static func reading(at date: Date) -> (sample: DiskSample, totalBytes: Int64?)? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+    private static func reading(at date: Date, volumeAt home: URL = FileManager.default.homeDirectoryForCurrentUser) -> (sample: DiskSample, totalBytes: Int64?)? {
         let keys: Set<URLResourceKey> = [.volumeTotalCapacityKey, .volumeAvailableCapacityKey,
                                          .volumeUUIDStringKey, .volumeURLKey]
         guard let values = (try? home.resourceValues(forKeys: keys.union([.volumeAvailableCapacityForImportantUsageKey])))

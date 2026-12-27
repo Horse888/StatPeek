@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 116" width="448" height="116">
+<title>ZY Apps</title>
+<defs>
+  <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="64" y1="27" x2="95" y2="96">
+    <stop stop-color="#F2EAFF"/><stop offset=".55" stop-color="#CBB3FF"/><stop offset="1" stop-color="#A17AFF"/>
+  </linearGradient>
+  <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="103" y1="85" x2="163" y2="30">
+    <stop stop-color="#A17AFF"/><stop offset=".67" stop-color="#CBB3FF"/><stop offset="1" stop-color="#F2EAFF"/>
+  </linearGradient>
+  <linearGradient id="face" x1="0" y1="0" x2=".85" y2="1">
+    <stop stop-color="#DDCBFF"/><stop offset="1" stop-color="#AC89FF"/>
+  </linearGradient>
+</defs>
+<g transform="translate(-1.44 11.48) scale(0.34)">
+  <path fill="#DDCBFF" d="M128 7L230 66 128 125 26 66Z"/>
+  <path fill="url(#face)" d="M16 84L118 143V173L66 187 118 217V249L16 190V160L68 146 16 116Z"/>
+  <path fill="#855AFF" d="M240 84L138 143V249L240 190Z"/>
+</g>
+<g transform="translate(91 0)" fill="#F2EAFF" fill-rule="evenodd">
+  <path fill="url(#ink)" d="M14 48C-3 39 33 19 65 20C85 21 68 37 56 46L24 70C41 65 60 67 69 76Q59 74 42 76Q26 77 11 83C4 85 1 78 8 72C27 56 54 42 64 29C46 29 13 40 14 48Z"/>
+  <path fill-rule="nonzero" fill="url(#ink)" d="M86 24C91 17 100 19 97 25C77 67 102 46 123 18Q131 11 135 19Q125 46 108 72C89 100 59 116 51 103C40 85 97 55 204 54C141 61 68 79 60 100C73 102 103 62 110 43C86 70 62 64 86 24Z"/>
+  <path fill="url(#line)" d="M62 100C105 103 130 64 157 34Q181 7 190 10C196 12 193 19 189 29C179 57 174 76 187 82C161 88 168 57 181 22C153 41 121 115 62 100Z"/>
+  <path d="M216 40Q220 35 228 38L224 47C246 26 262 39 246 60Q233 77 213 74L199 103Q190 109 185 103Q202 74 216 40ZM216 67C227 70 242 48 238 46Q229 46 216 67Z"/>
+  <path transform="translate(51 -3)" d="M216 40Q220 35 228 38L224 47C246 26 262 39 246 60Q233 77 213 74L199 103Q190 109 185 103Q202 74 216 40ZM216 67C227 70 242 48 238 46Q229 46 216 67Z"/>
+  <path transform="translate(7 0)" d="M339 43C329 52 327 46 332 39C324 39 312 46 315 49C318 52 339 54 331 65C324 75 296 77 291 69C289 65 295 62 299 62Q299 70 319 62C316 59 293 56 306 43C319 30 354 25 339 43Z"/>
+</g>
+</svg>

@@ -12,7 +12,9 @@ final class SettingsViewController: NSViewController {
     var scanWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan() }
     var runCleanup: @MainActor @Sendable (DiskCleanup.Plan) async -> SpaceCleanup.Report = { plan in
         await Task.detached(priority: .utility) {
-            SpaceCleanup.perform { DiskCleanup().apply(plan) }
+            SpaceCleanup.perform(sample: {
+                plan.items.first.flatMap { DiskSpaceReader.read(at: Date(), volumeAt: $0.base) }
+            }) { DiskCleanup().apply(plan) }
         }.value
     }
     private var inspection: Task<Void, Never>?
@@ -240,6 +242,12 @@ final class SettingsViewController: NSViewController {
         _ = add("查看上次清理日志…", #selector(showCacheLog), symbol: "doc.text")
         menu.addItem(.separator())
         _ = add("关注小红书 · ZY的App工坊 ↗", #selector(openProfile), symbol: "arrow.up.right.square")
+        let footer = NSMenuItem()
+        let signature = NSHostingView(rootView: ZYAppsFooter())
+        signature.frame.size = NSSize(width: 268, height: signature.fittingSize.height)
+        signature.setAccessibilityIdentifier("settings-signature")
+        footer.view = signature
+        menu.addItem(footer)
         return menu
     }
 
@@ -317,6 +325,9 @@ final class SettingsViewController: NSViewController {
         if let result {
             let prefix = result.partial ? "部分可查" : "待清理"
             card.cleanupStatus.stringValue = result.partial && result.items.isEmpty ? "检查不完整" : "\(prefix) · 约 \(result.amount)"
+            if result.mole != nil && result.items.isEmpty && !result.notes.isEmpty && !result.partial {
+                card.cleanupStatus.stringValue = "可选 0 B · 查看占用"
+            }
             card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
         } else {
             card.cleanupStatus.stringValue = "检查失败"
@@ -400,7 +411,7 @@ final class SettingsViewController: NSViewController {
         content.onCancel = { [weak self] in self?.review.close() }
         content.onConfirm = { [weak self, weak content] in
             guard let self, self.inspection == nil, self.review.isShown, let content, self.review.contentViewController === content,
-                  let plan = content.plan, !plan.items.isEmpty else { return }
+                  let plan = content.approvedPlan, !plan.items.isEmpty else { return }
             self.review.close()
             if plan.expired { self.inspectDisk(showDetails: true); return }
             self.beginCleanup(.disk, approved: plan)
