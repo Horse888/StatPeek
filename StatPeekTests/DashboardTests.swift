@@ -64,58 +64,89 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(schedule.enabled)
     }
 
-    func testMoleCleanupUsesOneNoninteractiveCleanAndReportsMeasuredDelta() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let mole = dir.appendingPathComponent("mole")
-        try """
-            #!/bin/sh
-            [ "$#" = 1 ] && [ "$1" = clean ] && [ ! -t 0 ] && ! read -r input || exit 8
-            test -e "$0.called" && exit 9
-            touch "$0.called"
-            """.write(to: mole, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mole.path)
+    func testMeasuredDeltaIsIndependentOfEstimate() {
         var samples = [1200, 4200].makeIterator()
         let result = SpaceCleanup.perform(sample: {
             samples.next().map { DiskSample(date: Date(), availableBytes: Int64($0), volumeID: "fixture") }
-        }, run: { SpaceCleanup.runMole(candidates: [mole.path]) })
-        XCTAssertEqual(result.outcome, .completed)
+        }, run: { .completed })
         XCTAssertEqual(result.delta, 3000)
         XCTAssertTrue(result.summary.hasPrefix("磁盘净增 3.0K"))
-        XCTAssertEqual(SpaceCleanup.runMole(candidates: [mole.path]), .failed)
-        let missing = SpaceCleanup.perform(sample: { nil }, run: { SpaceCleanup.runMole(candidates: []) })
-        XCTAssertNil(missing.delta)
-        XCTAssertTrue(missing.summary.contains("未找到 Mole"))
     }
 
     @MainActor
-    func testCleanupButtonShowsProgressAndResultAcrossMetricRefreshes() async throws {
+    func testCleanupRequiresPreviewAndConfirmation() async throws {
+        let home = try isolatedCleanupHome()
+        let root = home.appendingPathComponent(DiskCleanup.Kind.simulator.directory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data(repeating: 2, count: 16384).write(to: root.appendingPathComponent("CoreSimulator.prev.log"))
         let settings = SettingsViewController()
-        let calls = expectation(description: "One cleanup request")
-        calls.assertForOverFulfill = true
-        settings.runCleanup = {
-            calls.fulfill()
+        let presenter = DashboardPresentationController(contentViewController: settings, observesOutsideEvents: false)
+        presenter.panel.ignoresMouseEvents = true
+        let screen = PresentationTests.fixtureScreen
+        presenter.toggle(anchor: NSRect(x: screen.midX, y: screen.maxY, width: 70, height: 22),
+                         visibleFrame: screen, activate: false)
+        defer { presenter.close() }
+        settings.scanDisk = { try DiskCleanup(home: home).scan(now: .now.addingTimeInterval(31 * 86400)) }
+        var count = 0
+        settings.runCleanup = { plan in
+            count += 1
+            XCTAssertEqual(plan.items.count, 1)
             return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, outcome: .completed)
         }
         let views = descendants(settings.view)
         let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
         let status = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "cleanup-status" } as? NSTextField)
-        for _ in 0..<2 { XCTAssertTrue(button.sendAction(button.action, to: button.target)) }
+        XCTAssertFalse(button.isEnabled)
+        settings.inspectDisk()
+        settings.inspectDisk()
+        for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(status.stringValue.contains("16.4KB"))
+        XCTAssertTrue(button.sendAction(button.action, to: button.target))
+        XCTAssertEqual(count, 0)
+        let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: { $0.isVisible }))
+        child.ignoresMouseEvents = true
+        let confirm = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "confirm-cleanup" } as? NSButton)
+        for _ in 0..<2 { XCTAssertTrue(confirm.sendAction(confirm.action, to: confirm.target)) }
         XCTAssertFalse(button.isEnabled)
         XCTAssertEqual(status.stringValue, "清理中…")
-        for _ in 0..<100 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        await fulfillment(of: [calls], timeout: 1)
-        XCTAssertTrue(button.isEnabled)
+        for _ in 0..<100 where count == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(count, 1)
+        XCTAssertFalse(button.isEnabled)
         try isolated { settings.update(snapshot: MetricSnapshot(), selection: MetricSelection(defaults: $0)) }
         XCTAssertEqual(status.stringValue, "磁盘净增 468.0M · 7.1 秒\n磁盘清理完成")
         assertLabelsFit(in: settings.view)
     }
 
     @MainActor
+    func testFailedScanAndEmptyScanDisableDeletion() async throws {
+        let settings = SettingsViewController()
+        let views = descendants(settings.view)
+        let disk = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
+        let info = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "cleanup-details" } as? NSButton)
+        let label = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "cleanup-status" } as? NSTextField)
+        for id in ["dashboard-settings", "space-cleanup", "memory-cleanup", "cleanup-details", "quit-app"] {
+            let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == id } as? NSButton)
+            XCTAssertNotNil(button.image)
+            if #available(macOS 26, *) { XCTAssertEqual(button.bezelStyle, .glass) }
+        }
+        for fail in [true, false] {
+            settings.scanDisk = {
+                if fail { throw CocoaError(.fileReadNoPermission) }
+                return .init(items: [], unavailable: [], protected: [])
+            }
+            settings.inspectDisk(force: true)
+            for _ in 0..<100 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(disk.isEnabled)
+            XCTAssertTrue(info.isEnabled)
+            XCTAssertEqual(label.stringValue, fail ? "检查失败" : "待清理 · 约 0 B")
+        }
+    }
+
+    @MainActor
     func testMemoryButtonRunsOnlyMemoryCleanupAndLocksBothActions() async throws {
         let settings = SettingsViewController()
-        settings.runCleanup = { XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, outcome: .failed) }
+        settings.runCleanup = { _ in XCTFail("Memory must not run disk cleanup"); return .init(delta: nil, seconds: 0, outcome: .failed) }
         settings.runMemoryCleanup = {
             var samples = [Int64(100_000_000), 300_000_000].makeIterator()
             return SpaceCleanup.performMemory(sample: { samples.next() }, run: { .completed })
@@ -129,7 +160,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(disk.isEnabled)
         XCTAssertTrue(disk.sendAction(disk.action, to: disk.target))
         for _ in 0..<100 where !memory.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(disk.isEnabled)
+        XCTAssertFalse(disk.isEnabled)
         XCTAssertTrue(status.stringValue.hasPrefix("空闲内存净增 200.0M\n内存已清理"))
         assertLabelsFit(in: settings.view)
         for outcome in [SpaceCleanup.Outcome.cancelled, .failed] {

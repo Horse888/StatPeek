@@ -27,6 +27,24 @@ extension MetricColor {
     }
 }
 
+/// Changes to a hidden metric must not invalidate the menu bar replica.
+struct StatusStripState: Equatable {
+    let rows: [[Metric]]
+    let values: [String?]
+    let colors: [MetricColor]
+    let appearance: NSAppearance.Name
+    let height: CGFloat
+
+    init(readings: [Metric: String], selection: MetricSelection, appearance: NSAppearance.Name, height: CGFloat) {
+        rows = StatusLayout.rows(for: selection.selected)
+        let visible = rows.flatMap { $0 }
+        values = visible.map { readings[$0] }
+        colors = visible.map { selection.color(for: $0) }
+        self.appearance = appearance
+        self.height = height
+    }
+}
+
 @MainActor
 final class StatusStripView: NSView {
     private var rows: [[Metric]] = []

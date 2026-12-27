@@ -4,10 +4,21 @@ import AppKit
 final class StatusBarController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let selection = MetricSelection(legacyDefaults: UserDefaults.standard.persistentDomain(forName: "local.StatPeek"))
-    private let sampler = SystemSampler()
+    private let sampler = MetricsWorker()
+    private var sampling = false
+    private var needsRefresh = false
+    private var showing = false
     private let strip = StatusStripView()
+    private var renderedStrip: StatusStripState?
     private let settings = SettingsViewController()
-    private lazy var presentation = DashboardPresentationController(contentViewController: settings)
+    private lazy var presentation: DashboardPresentationController = {
+        let controller = DashboardPresentationController(contentViewController: settings)
+        controller.onClose = { [weak self] in
+            self?.showing = false
+            self?.settings.dashboardClosed()
+        }
+        return controller
+    }()
     private let loginItem = LoginItemController()
     private var diskRecording: DiskRecordingController?
     private var snapshot = MetricSnapshot()
@@ -28,15 +39,9 @@ final class StatusBarController: NSObject {
         settings.onCleanupActivity = { [weak self] active in
             self?.presentation.cleanupInProgress = active
         }
-        presentation.onClose = { [weak self] in
-            guard let self else { return }
-            self.settings.stopSymbolMotion()
-            if !self.selection.selected.contains(.cpu) { self.sampler.resetCPU() }
-        }
         settings.onToggle = { [weak self] metric in
             guard let self else { return }
             self.selection.toggle(metric)
-            if metric == .cpu, !self.presentation.isShown { self.sampler.resetCPU() }
             self.refresh()
         }
         settings.onColor = { [weak self] metric, color in
@@ -87,31 +92,48 @@ final class StatusBarController: NSObject {
     }
 
     private func refresh() {
-        snapshot = sampler.sample(presentation.isShown ? Set(Metric.allCases) : selection.selected)
-        render()
+        guard !sampling else { needsRefresh = true; return }
+        sampling = true
+        let visible = showing
+        let metrics = visible ? Set(Metric.allCases) : selection.selected
+        Task {
+            let next = await sampler.sample(metrics, visible: visible)
+            sampling = false
+            if visible == showing && (visible || metrics == selection.selected) {
+                snapshot = next
+                render()
+            }
+            if needsRefresh {
+                needsRefresh = false
+                refresh()
+            }
+        }
     }
 
     private func render() {
-        let rows = StatusLayout.rows(for: selection.selected)
-        strip.update(rows: rows, readings: readings, selection: selection)
-        let width = strip.requiredWidth
-        if statusItem.length != width { statusItem.length = width }
         if let button = statusItem.button {
-            let frame = NSRect(x: 0, y: 0, width: width, height: button.bounds.height)
-            if strip.frame != frame { strip.frame = frame }
-            button.image = strip.snapshotImage(appearance: button.effectiveAppearance)
-            let summary = Metric.allCases.filter { selection.selected.contains($0) }
-                .map { "\($0.title)：\(readings[$0] ?? "采样中…")" }.joined(separator: "；")
-            button.toolTip = "StatPeek · 状态一瞥\n" + (summary.isEmpty ? "点击选择显示信息" : summary)
-            button.setAccessibilityLabel("StatPeek · " + (summary.isEmpty ? "未选择信息项" : summary))
-            button.setAccessibilityValue(summary)
-            if let window = button.window, let screen = window.screen {
+            let state = StatusStripState(readings: readings, selection: selection,
+                                         appearance: button.effectiveAppearance.name, height: button.bounds.height)
+            if state != renderedStrip || button.image == nil {
+                strip.update(rows: state.rows, readings: readings, selection: selection)
+                let width = strip.requiredWidth
+                if statusItem.length != width { statusItem.length = width }
+                let frame = NSRect(x: 0, y: 0, width: width, height: button.bounds.height)
+                if strip.frame != frame { strip.frame = frame }
+                button.image = strip.snapshotImage(appearance: button.effectiveAppearance)
+                let summary = Metric.allCases.filter { selection.selected.contains($0) }
+                    .map { "\($0.title)：\(readings[$0] ?? "采样中…")" }.joined(separator: "；")
+                button.toolTip = "StatPeek · 状态一瞥\n" + (summary.isEmpty ? "点击选择显示信息" : summary)
+                button.setAccessibilityLabel("StatPeek · " + (summary.isEmpty ? "未选择信息项" : summary))
+                button.setAccessibilityValue(summary)
+                renderedStrip = state
+            }
+            if showing, let window = button.window, let screen = window.screen {
                 let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
                 presentation.updateAnchor(anchor, visibleFrame: screen.visibleFrame)
             }
         }
-        settings.update(snapshot: snapshot, selection: selection)
-        if presentation.isShown { updateLoginItem() }
+        if showing { settings.update(snapshot: snapshot, selection: selection) }
     }
 
     private func updateLoginItem() {
@@ -124,10 +146,14 @@ final class StatusBarController: NSObject {
         if !presentation.isShown {
             updateLoginItem()
             settings.prepareToShow(availableHeight: screen.visibleFrame.height - 32)
-            if !selection.selected.contains(.cpu) { sampler.resetCPU() }
         }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         presentation.toggle(anchor: anchor, visibleFrame: screen.visibleFrame, event: NSApp.currentEvent)
-        if presentation.isShown { refresh() }
+        if presentation.isShown {
+            showing = true
+            settings.update(snapshot: snapshot, selection: selection)
+            settings.inspectDisk()
+            refresh()
+        }
     }
 }

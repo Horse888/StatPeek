@@ -26,7 +26,7 @@ def main():
     build = next(item['buildSettings'] for item in settings if item['target'] == 'StatPeek')
     runner = Path(build['TARGET_BUILD_DIR']) / 'StatPeekLayoutVerification'
     runner.parent.mkdir(parents=True, exist_ok=True)
-    sources = ['CacheCare', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
+    sources = ['CacheCare', 'CleanupReview', 'DiskCleanup', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
                'StatusStripLayout', 'StatusStripText', 'StatusStripView', 'SystemSampler', 'LoginItemController', 'DashboardPresentationController',
                'DiskHistory', 'DiskHistoryStore', 'DiskHistoryViewController']
     fixture = ('verify-status-strip.swift' if args.status_strip else
@@ -93,7 +93,7 @@ def main():
                     assert state['outside_closed_both']
             print(f'12 native color Popover lifecycle checks passed without desktop input: {output}')
             return
-        assert len(result['states']) == 20 and len(seen) == 20
+        assert len(result['states']) == 20 and len(seen) == 22
         assert result['arrowless_panel'] and result['rapid_toggles'] == 1000 and not result['delayed_reopen']
         assert result['duplicate_deliveries'] == 1000 and result['stale_mouse_events'] == 1000
         assert result['interleaved_deactivations'] == 250 and not result['posted_input_events']

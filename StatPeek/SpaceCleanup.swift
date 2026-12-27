@@ -43,14 +43,14 @@ enum SpaceCleanup {
         return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
     }
 
-    enum DiskOutcome {
-        case completed, moleMissing, failed
+    enum DiskOutcome: Equatable {
+        case completed, failed, skipped(Int)
 
         var status: String {
             switch self {
             case .completed: "磁盘清理完成"
-            case .moleMissing: "未找到 Mole，请先安装"
-            case .failed: "Mole 清理失败"
+            case .skipped(let count): "已跳过 \(count) 项"
+            case .failed: "复核失败，未清理"
             }
         }
     }
@@ -62,7 +62,7 @@ enum SpaceCleanup {
 
         var summary: String {
             let duration = String(format: "%.1f 秒", seconds)
-            guard outcome != .moleMissing else { return outcome.status + " · " + duration }
+            guard outcome != .failed else { return outcome.status + " · " + duration }
             let space = delta.map {
                 ($0 < 0 ? "磁盘净减 " : "磁盘净增 ") + DiskFormatter.format(bytes: abs($0))
             } ?? "空间变化未知"
@@ -71,7 +71,7 @@ enum SpaceCleanup {
     }
 
     static func perform(sample: () -> DiskSample? = { DiskSpaceReader.read(at: Date()) },
-                        run: () -> DiskOutcome = { runMole() }) -> Report {
+                        run: () -> DiskOutcome) -> Report {
         let start = ContinuousClock.now
         let before = sample()
         let outcome = run()
@@ -84,33 +84,7 @@ enum SpaceCleanup {
         }
         return Report(delta: delta, seconds: elapsedSeconds(since: start), outcome: outcome)
     }
-
-    static func runMole(candidates: [String] = [
-        "/opt/homebrew/bin/mole", "/usr/local/bin/mole",
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/mole").path
-    ]) -> DiskOutcome {
-        guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            return .moleMissing
-        }
-        let executable = URL(fileURLWithPath: path)
-        let task = Process()
-        task.executableURL = executable
-        task.arguments = ["clean"]
-        task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        // GUI apps usually start with only the system PATH. Mole also invokes Homebrew tools.
-        var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = [executable.deletingLastPathComponent().path, "/opt/homebrew/bin",
-                               "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
-        task.environment = environment
-        task.standardInput = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        do { try task.run() } catch { return .failed }
-        task.waitUntilExit()
-        return task.terminationReason == .exit && task.terminationStatus == 0 ? .completed : .failed
-    }
 }
-
 
 // The script process is unprivileged. Only its fixed purge command uses the
 // system authorization dialog. A private pipe keeps the same script invocation

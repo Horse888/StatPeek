@@ -3,14 +3,22 @@ import SwiftUI
 
 @MainActor
 final class SettingsViewController: NSViewController {
-    static let headerHeight: CGFloat = 64
-    static let footerHeight: CGFloat = 44
+    static let headerHeight: CGFloat = 68
+    static let footerHeight: CGFloat = 48
     static var chromeHeight: CGFloat { headerHeight + footerHeight }
     var cacheCare: CacheCareSchedule?
     var applicationIcon: NSImage?
-    var runCleanup: @MainActor @Sendable () async -> SpaceCleanup.Report = {
-        await Task.detached(priority: .userInitiated) { SpaceCleanup.perform() }.value
+    var scanDisk: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().scan() }
+    var runCleanup: @MainActor @Sendable (DiskCleanup.Plan) async -> SpaceCleanup.Report = { plan in
+        await Task.detached(priority: .utility) {
+            SpaceCleanup.perform { DiskCleanup().apply(plan) }
+        }.value
     }
+    private var inspection: Task<Void, Never>?
+    private var plan: DiskCleanup.Plan?
+    private var busy = false
+    private var checked = false
+    private let review = NSPopover()
     var runMemoryCleanup: @MainActor @Sendable () async -> SpaceCleanup.MemoryReport = {
         await Task.detached(priority: .userInitiated) { SpaceCleanup.performMemory() }.value
     }
@@ -29,41 +37,30 @@ final class SettingsViewController: NSViewController {
     private var loginStatus: LoginItemStatus = .notRegistered
 
     override func loadView() {
-        let surface = GlassSurfaceView(frame: NSRect(x: 0, y: 0, width: 288, height: 700), cornerRadius: 18,
+        let surface = GlassSurfaceView(frame: NSRect(x: 0, y: 0, width: 336, height: 700), cornerRadius: 24,
                                        interactive: false)
         view = surface
         dashboardContent = surface.content
         let icon = NSImageView(image: applicationIcon ?? NSImage(named: NSImage.applicationIconName)
                                ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
-        icon.frame = NSRect(x: 14, y: 660, width: 28, height: 28)
+        icon.frame = NSRect(x: 15, y: 654, width: 34, height: 34)
         icon.imageScaling = .scaleProportionallyDown
         icon.autoresizingMask = .minYMargin
         icon.setAccessibilityElement(false)
         icon.setAccessibilityIdentifier("app-icon")
         dashboardContent.addSubview(icon)
-        let heading = text("StatPeek", frame: NSRect(x: 50, y: 662, width: 142, height: 24), size: 18, weight: .semibold)
-        let settings = NSButton(title: "设置", target: self, action: #selector(showSettings(_:)))
-        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        settings.imagePosition = .imageLeading
-        settings.controlSize = .small
-        settings.bezelStyle = .rounded
-        settings.isBordered = false
-        settings.wantsLayer = true
-        settings.layer?.cornerRadius = 14
-        settings.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.34, blue: 0.72, alpha: 1).cgColor
-        settings.contentTintColor = .white
-        settings.attributedTitle = NSAttributedString(string: "设置", attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white
-        ])
-        settings.frame = NSRect(x: 204, y: 660, width: 70, height: 28)
+        let heading = text("StatPeek", frame: NSRect(x: 56, y: 660, width: 142, height: 24), size: 18, weight: .semibold)
+        let settings = NSButton.capsule("设置", symbol: "gearshape", frame: NSRect(x: 236, y: 652, width: 86, height: 32))
+        settings.target = self
+        settings.action = #selector(showSettings(_:))
         settings.autoresizingMask = .minYMargin
         settings.toolTip = "定时清理开发缓存和查看日志"
         settings.setAccessibilityIdentifier("dashboard-settings")
         dashboardContent.addSubview(settings)
-        let subtitle = text("勾选显示在状态栏 · 每 2 秒更新", frame: NSRect(x: 14, y: 640, width: 260, height: 16), size: 11, color: .dashboardSecondaryLabel)
+        let subtitle = text("勾选显示在菜单栏 · 每 2 秒刷新", frame: NSRect(x: 56, y: 640, width: 178, height: 16), size: 11, color: .dashboardSecondaryLabel)
         heading.autoresizingMask = .minYMargin
         subtitle.autoresizingMask = .minYMargin
-        scrollView.frame = NSRect(x: 0, y: Self.footerHeight, width: 288, height: 700 - Self.chromeHeight)
+        scrollView.frame = NSRect(x: 0, y: Self.footerHeight, width: 336, height: 700 - Self.chromeHeight)
         // Its height is set explicitly below. Glass content can resize again after
         // window attachment; autoresizing the height would apply the delta twice.
         scrollView.autoresizingMask = .width
@@ -73,20 +70,22 @@ final class SettingsViewController: NSViewController {
         scrollView.contentView.wantsLayer = true
         scrollView.contentView.layer?.masksToBounds = true
         scrollView.setAccessibilityIdentifier("dashboard-scroll")
-        let document = FlippedDashboardView(frame: NSRect(x: 0, y: 0, width: 288, height: 1010))
+        let document = FlippedDashboardView(frame: NSRect(x: 0, y: 0, width: 336, height: 1010))
         scrollView.documentView = document
         dashboardContent.addSubview(scrollView)
         var y: CGFloat = 4
         for (index, metric) in Metric.allCases.enumerated() {
             let height: CGFloat = switch metric {
-            case .disk: 126
-            case .memory: 110
-            default: 70
+            case .disk: 134
+            case .memory: 116
+            default: 74
             }
-            let card = MetricCardView(metric: metric, frame: NSRect(x: 14, y: y, width: 260, height: height))
+            let card = MetricCardView(metric: metric, frame: NSRect(x: 14, y: y, width: 308, height: height))
             card.cleanupButton?.tag = index
             card.cleanupButton?.target = self
             card.cleanupButton?.action = #selector(cleanup(_:))
+            card.detailsButton?.target = self
+            card.detailsButton?.action = #selector(showReview(_:))
             card.toggle.tag = index
             card.toggle.target = self
             card.toggle.action = #selector(toggleMetric(_:))
@@ -95,25 +94,25 @@ final class SettingsViewController: NSViewController {
             document.addSubview(card)
             cards[metric] = card
             moduleSymbols.append(card.symbol)
-            y += height + 4
+            y += height + 8
         }
         let historySymbol = ModuleSymbolView(name: "chart.xyaxis.line", color: .systemBlue,
-                                             frame: NSRect(x: 17, y: y + 3, width: 18, height: 18))
+                                             frame: NSRect(x: 17, y: y + 6, width: 18, height: 18))
         document.addSubview(historySymbol)
         moduleSymbols.append(historySymbol)
-        text("磁盘记录", frame: NSRect(x: 39, y: y, width: 235, height: 22), size: 15, weight: .semibold, in: document)
-        y += 24
-        let historyCard = DashboardCardView(frame: NSRect(x: 14, y: y, width: 260, height: 304))
+        text("磁盘记录", frame: NSRect(x: 39, y: y + 3, width: 235, height: 22), size: 15, weight: .semibold, in: document)
+        y += 32
+        let historyCard = DashboardCardView(frame: NSRect(x: 14, y: y, width: 308, height: 304))
         document.addSubview(historyCard)
         addChild(historyController)
-        historyController.contentWidth = 260
-        historyController.view.frame = NSRect(x: 0, y: 8, width: 260, height: 288)
+        historyController.contentWidth = 308
+        historyController.view.frame = NSRect(x: 0, y: 8, width: 308, height: 288)
         historyCard.contentView?.addSubview(historyController.view)
         y += 312
-        document.setFrameSize(NSSize(width: 288, height: y + 4))
+        document.setFrameSize(NSSize(width: 336, height: y + 4))
         loginToggle = NSButton(checkboxWithTitle: "开机自动启动", target: self, action: #selector(toggleLoginItem(_:)))
         loginToggle.font = .systemFont(ofSize: 10)
-        loginToggle.frame = NSRect(x: 96, y: 9, width: 108, height: 26)
+        loginToggle.frame = NSRect(x: 112, y: 11, width: 114, height: 26)
         loginToggle.allowsMixedState = true
         loginToggle.setAccessibilityIdentifier("launch-at-login")
         let loginMenu = NSMenu()
@@ -124,19 +123,11 @@ final class SettingsViewController: NSViewController {
         dashboardContent.addSubview(loginToggle)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        let versionLabel = text("v\(version) (\(build))", frame: NSRect(x: 14, y: 13, width: 66, height: 18), size: 10, color: .dashboardSecondaryLabel)
+        let versionLabel = text("v\(version) (\(build))", frame: NSRect(x: 16, y: 15, width: 88, height: 18), size: 11, color: .dashboardSecondaryLabel)
         versionLabel.setAccessibilityIdentifier("app-version")
-        let quit = NSButton(title: "退出", target: self, action: #selector(quitApp))
-        quit.bezelStyle = .rounded
-        quit.controlSize = .small
-        if #available(macOS 26.0, *) {
-            quit.bezelStyle = .glass
-            quit.borderShape = .capsule
-        }
-        quit.font = .systemFont(ofSize: 11, weight: .medium)
-        quit.attributedTitle = NSAttributedString(string: "退出", attributes: [
-            .foregroundColor: NSColor.systemRed, .font: NSFont.systemFont(ofSize: 11, weight: .medium)])
-        quit.frame = NSRect(x: 220, y: 10, width: 54, height: 24)
+        let quit = NSButton.capsule("退出", symbol: "power", frame: NSRect(x: 244, y: 10, width: 78, height: 28))
+        quit.target = self
+        quit.action = #selector(quitApp)
         quit.setAccessibilityIdentifier("quit-app")
         dashboardContent.addSubview(quit)
         NotificationCenter.default.addObserver(self, selector: #selector(updateSymbolMotion),
@@ -172,7 +163,7 @@ final class SettingsViewController: NSViewController {
         historyController.store = store
         historyController.nextRecordingDate = nextRecordingDate
         historyController.recordingError = error
-        if isViewLoaded, view.window != nil { historyController.reload() }
+        if isViewLoaded, view.window?.isVisible == true { historyController.reload() }
     }
 
     func prepareToShow(availableHeight: CGFloat) {
@@ -187,8 +178,8 @@ final class SettingsViewController: NSViewController {
         let fixedHeight = Self.chromeHeight // Header and footer remain visible on short screens.
         let desiredHeight = document.frame.height + fixedHeight
         let height = min(desiredHeight, max(fixedHeight + 1, availableHeight))
-        view.setFrameSize(NSSize(width: 288, height: height))
-        scrollView.frame = NSRect(x: 0, y: Self.footerHeight, width: 288, height: height - fixedHeight)
+        view.setFrameSize(NSSize(width: 336, height: height))
+        scrollView.frame = NSRect(x: 0, y: Self.footerHeight, width: 336, height: height - fixedHeight)
         let needsScrolling = document.frame.height > scrollView.frame.height + 0.5
         scrollView.hasVerticalScroller = needsScrolling
         scrollView.verticalScrollElasticity = needsScrolling ? .allowed : .none
@@ -215,7 +206,7 @@ final class SettingsViewController: NSViewController {
         let color: NSColor = error != nil || status == .requiresApproval ? .systemOrange :
             (status == .enabled ? .labelColor : .secondaryLabelColor)
         loginToggle.attributedTitle = NSAttributedString(string: "开机自动启动", attributes: [.foregroundColor: color,
-                                                                                             .font: NSFont.systemFont(ofSize: 10)])
+                                                                                             .font: NSFont.systemFont(ofSize: 11)])
 
     }
 
@@ -232,18 +223,19 @@ final class SettingsViewController: NSViewController {
     func settingsMenu(enabled: Bool) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func add(_ title: String, _ action: Selector?) -> NSMenuItem {
+        func add(_ title: String, _ action: Selector?, symbol: String? = nil) -> NSMenuItem {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             item.target = self
             item.isEnabled = action != nil
             return item
         }
-        let daily = add("每天 04:30 清理开发缓存", #selector(toggleCacheCare))
+        let daily = add("每天 04:30 清理开发缓存", #selector(toggleCacheCare), symbol: "calendar")
         daily.state = enabled ? .on : .off
         _ = add("仅在 StatPeek 运行时执行，错过后补做", nil)
-        _ = add("查看上次清理日志…", #selector(showCacheLog))
+        _ = add("查看上次清理日志…", #selector(showCacheLog), symbol: "doc.text")
         menu.addItem(.separator())
-        _ = add("关注小红书 · ZY的App工坊 ↗", #selector(openProfile))
+        _ = add("关注小红书 · ZY的App工坊 ↗", #selector(openProfile), symbol: "arrow.up.right.square")
         return menu
     }
 
@@ -289,26 +281,104 @@ final class SettingsViewController: NSViewController {
         }
     }
 
-    @objc private func cleanup(_ sender: NSButton) {
-        let metric = Metric.allCases[sender.tag]
-        guard sender.isEnabled, let card = cards[metric] else { return }
-        for card in cards.values { card.setCleanupEnabled(false) }
-        onCleanupActivity?(true)
-        card.cleanupStatus.stringValue = "清理中…"
+    func inspectDisk(force: Bool = false, showDetails: Bool = false) {
+        guard !busy, inspection == nil, force || plan?.expired != false,
+              let card = cards[.disk] else { return }
+        plan = nil
+        checked = false
+        card.setResult("正在检查…")
         card.cleanupStatus.toolTip = nil
-        card.cleanupStatus.setAccessibilityHelp(nil)
-        Task {
-            if metric == .memory {
-                let result = await runMemoryCleanup()
-                card.cleanupStatus.stringValue = result.summary
-                card.cleanupStatus.toolTip = "空闲内存按操作前后两次采样计算，耗时包含系统授权。"
+        card.setCleanupEnabled(false)
+        card.detailsButton?.isEnabled = false
+        inspection = Task { [weak self, scanDisk] in
+            let scan = Task.detached(priority: .utility, operation: scanDisk)
+            let result = await withTaskCancellationHandler {
+                try? await scan.value
+            } onCancel: { scan.cancel() }
+            guard let self, !Task.isCancelled else { return }
+            self.inspection = nil
+            self.plan = result
+            self.checked = true
+            card.cleanupStatus.setAccessibilityHelp(nil)
+            if let result {
+                let prefix = result.partial ? "部分可查" : "待清理"
+                card.cleanupStatus.stringValue = result.partial && result.items.isEmpty ? "检查不完整" : "\(prefix) · 约 \(result.amount)"
+                card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
             } else {
-                let report = await runCleanup()
-                card.cleanupStatus.stringValue = report.summary
-                card.cleanupStatus.toolTip = "磁盘净变化按 Mole 清理前后同一卷的可用空间计算。"
+                card.cleanupStatus.stringValue = "检查失败"
+            }
+            self.updateActions()
+            if showDetails, self.view.window?.isVisible == true, let anchor = card.detailsButton {
+                self.showReview(anchor)
+            }
+        }
+    }
+
+    func dashboardClosed() {
+        inspection?.cancel()
+        inspection = nil
+        review.close()
+        review.contentViewController = nil
+        stopSymbolMotion()
+    }
+
+    private func updateActions() {
+        cards[.memory]?.setCleanupEnabled(!busy)
+        cards[.disk]?.setCleanupEnabled(!busy && plan?.items.isEmpty == false)
+        cards[.disk]?.detailsButton?.isEnabled = !busy && inspection == nil
+    }
+
+    @objc private func showReview(_ sender: NSButton) {
+        guard !busy, inspection == nil, sender.isEnabled, let anchor = cards[.disk]?.detailsButton else { return }
+        if review.isShown { review.close(); return }
+        if !checked || plan?.expired == true { inspectDisk(showDetails: true); return }
+        let content = CleanupReview(plan: plan)
+        content.onRescan = { [weak self] in
+            self?.review.close()
+            self?.inspectDisk(force: true, showDetails: true)
+        }
+        content.onCancel = { [weak self] in self?.review.close() }
+        content.onConfirm = { [weak self, weak content] in
+            guard let self, self.review.isShown, let content, self.review.contentViewController === content,
+                  let plan = content.plan, !plan.items.isEmpty else { return }
+            self.review.close()
+            if plan.expired { self.inspectDisk(showDetails: true); return }
+            self.beginCleanup(.disk, approved: plan)
+        }
+        review.behavior = .transient
+        review.animates = false
+        review.contentViewController = content
+        review.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
+    }
+
+    @objc private func cleanup(_ sender: NSButton) {
+        guard sender.isEnabled else { return }
+        if Metric.allCases[sender.tag] == .disk { showReview(sender) }
+        else { beginCleanup(.memory) }
+    }
+
+    private func beginCleanup(_ metric: Metric, approved: DiskCleanup.Plan? = nil) {
+        guard !busy, let card = cards[metric] else { return }
+        busy = true
+        updateActions()
+        onCleanupActivity?(true)
+        card.setResult("清理中…")
+        card.cleanupStatus.toolTip = nil
+        Task {
+            if let approved {
+                let result = await runCleanup(approved)
+                plan = nil
+                checked = false
+                card.setResult(result.summary)
+                card.cleanupStatus.toolTip = "按同卷可用空间的净变化计算。打开详情重新检查。"
+            } else {
+                let result = await runMemoryCleanup()
+                card.setResult(result.summary)
+                card.cleanupStatus.toolTip = "空闲内存按操作前后两次采样计算，耗时包含系统授权。"
             }
             card.cleanupStatus.setAccessibilityHelp(card.cleanupStatus.toolTip)
-            for card in cards.values { card.setCleanupEnabled(true) }
+            busy = false
+            updateActions()
             onCleanupActivity?(false)
         }
     }
@@ -340,13 +410,13 @@ private final class FlippedDashboardView: NSView { override var isFlipped: Bool 
 
 @MainActor
 private class DashboardCardView: NSBox {
-    var tint: NSColor = .labelColor { didSet { updateColors() } }
+    var tint: NSColor = .systemGray { didSet { if tint != oldValue { updateColors() } } }
     override init(frame: NSRect) {
         super.init(frame: frame)
         boxType = .custom
         titlePosition = .noTitle
         contentViewMargins = .zero
-        cornerRadius = 12
+        cornerRadius = 18
         borderWidth = 0.5
         updateColors()
     }
@@ -357,8 +427,8 @@ private class DashboardCardView: NSBox {
     }
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            borderColor = tint
-            fillColor = tint.withAlphaComponent(0.22)
+            borderColor = tint.withAlphaComponent(0.28)
+            fillColor = tint.withAlphaComponent(0.095)
         }
     }
 }
@@ -376,6 +446,7 @@ private final class MetricCardView: DashboardCardView {
     private let titleLabel: NSTextField
     let cleanupStatus = NSTextField(labelWithString: "")
     private(set) var cleanupButton: NSButton?
+    private(set) var detailsButton: NSButton?
     private var renderedColor: MetricColor?
 
     init(metric: Metric, frame: NSRect) {
@@ -399,56 +470,58 @@ private final class MetricCardView: DashboardCardView {
         toggle.font = .systemFont(ofSize: 12, weight: .medium)
         toggle.setAccessibilityIdentifier("toggle-\(metric.rawValue)")
         contentView?.addSubview(toggle)
-        titleLabel.frame = NSRect(x: 56, y: frame.height - 28, width: metric == .disk ? 94 : 158, height: 18)
-        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.frame = NSRect(x: 56, y: frame.height - 28, width: metric == .disk ? 110 : 196, height: 18)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.setAccessibilityElement(false)
         contentView?.addSubview(titleLabel)
-        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        value.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
         value.alignment = .right
-        value.frame = NSRect(x: 150, y: frame.height - 28, width: 68, height: 18)
+        value.frame = NSRect(x: 168, y: frame.height - 29, width: 96, height: 20)
         value.setAccessibilityIdentifier("reading-\(metric.rawValue)")
         if metric == .disk { contentView?.addSubview(value) }
-        colorButton.frame = NSRect(x: 226, y: frame.height - 28, width: 20, height: 20)
+        colorButton.frame = NSRect(x: 274, y: frame.height - 29, width: 20, height: 20)
         contentView?.addSubview(colorButton)
-        progress.frame = NSRect(x: 14, y: frame.height - 42, width: 164, height: 6)
+        progress.frame = NSRect(x: 14, y: frame.height - 42, width: 210, height: 6)
         progress.setAccessibilityIdentifier("progress-\(metric.rawValue)")
         contentView?.addSubview(progress)
-        percentage.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        percentage.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         percentage.alignment = .right
-        percentage.frame = NSRect(x: 188, y: frame.height - 47, width: 58, height: 17)
+        percentage.frame = NSRect(x: 230, y: frame.height - 47, width: 64, height: 17)
         percentage.setAccessibilityIdentifier(metric == .disk ? "usage-disk" : "reading-\(metric.rawValue)")
         contentView?.addSubview(percentage)
-        detail.font = .systemFont(ofSize: 10)
+        detail.font = .systemFont(ofSize: 11)
         detail.textColor = .dashboardSecondaryLabel
-        detail.frame = NSRect(x: 14, y: (metric == .disk || metric == .memory) ? 46 : 6, width: 232, height: metric == .disk ? 28 : 17)
+        detail.frame = NSRect(x: 14, y: frame.height - 66, width: 280, height: 17)
         detail.maximumNumberOfLines = 2
         detail.setAccessibilityIdentifier("detail-\(metric.rawValue)")
         contentView?.addSubview(detail)
         if metric == .disk || metric == .memory {
-            let button = NSButton(title: "一键清理", target: nil, action: nil)
+            let disk = metric == .disk
+            let button = NSButton.capsule("一键清理", symbol: disk ? "sparkles" : "bolt.fill",
+                                          frame: NSRect(x: 188, y: 10, width: 108, height: 32),
+                                          tint: disk ? .systemBlue : .systemPurple)
             cleanupButton = button
-            button.bezelStyle = .rounded
-            button.isBordered = false
-            button.wantsLayer = true
-            button.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.34, blue: 0.72, alpha: 1).cgColor
-            button.layer?.cornerRadius = 7
-            button.contentTintColor = .white
-            button.attributedTitle = NSAttributedString(string: button.title, attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white
-            ])
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
-            button.imagePosition = .imageLeading
-            button.imageScaling = .scaleProportionallyDown
-            button.frame = NSRect(x: 14, y: 8, width: 84, height: 27)
-            button.toolTip = metric == .memory ? "授权回收文件缓存占用的内存" : "直接运行 Mole 清理磁盘，沿用你的 Mole 保护名单"
+            if disk {
+                let info = NSButton.capsule("", symbol: "info.circle", frame: NSRect(x: 148, y: 11, width: 32, height: 30))
+                info.toolTip = "查看清理范围、影响和文件列表"
+                info.setAccessibilityLabel(info.toolTip)
+                info.setAccessibilityIdentifier("cleanup-details")
+                contentView?.addSubview(info)
+                detailsButton = info
+                button.isEnabled = false
+                let divider = NSBox(frame: NSRect(x: 14, y: 55, width: 280, height: 1))
+                divider.boxType = .separator
+                contentView?.addSubview(divider)
+            }
+            button.toolTip = disk ? "核对待清理文件并确认" : "授权回收文件缓存占用的内存"
             button.setAccessibilityLabel(metric == .disk ? "一键清理磁盘空间" : "一键清理内存")
             button.setAccessibilityHelp(button.toolTip)
             button.setAccessibilityIdentifier(metric == .disk ? "space-cleanup" : "memory-cleanup")
-            cleanupStatus.stringValue = metric == .disk ? "系统缓存、过期日志和临时文件" : "回收文件缓存占用的内存"
+            cleanupStatus.stringValue = disk ? "尚未检查" : "回收文件缓存占用的内存"
             contentView?.addSubview(button)
-            cleanupStatus.font = .systemFont(ofSize: 10)
-            cleanupStatus.textColor = .dashboardSecondaryLabel
-            cleanupStatus.frame = NSRect(x: 104, y: 4, width: 149, height: 32)
+            cleanupStatus.font = .monospacedDigitSystemFont(ofSize: disk ? 12 : 11, weight: disk ? .medium : .regular)
+            cleanupStatus.textColor = disk ? .labelColor : .dashboardSecondaryLabel
+            cleanupStatus.frame = NSRect(x: 14, y: 17, width: disk ? 132 : 172, height: 18)
             cleanupStatus.maximumNumberOfLines = 2
             cleanupStatus.setAccessibilityIdentifier(metric == .disk ? "cleanup-status" : "memory-cleanup-status")
             contentView?.addSubview(cleanupStatus)
@@ -456,6 +529,13 @@ private final class MetricCardView: DashboardCardView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setResult(_ text: String) {
+        let multiline = text.contains("\n")
+        cleanupStatus.font = .monospacedDigitSystemFont(ofSize: multiline ? 10 : (metric == .disk ? 12 : 11), weight: .medium)
+        cleanupStatus.frame = NSRect(x: 14, y: multiline ? 8 : 17, width: metric == .disk ? 132 : 172, height: multiline ? 36 : 18)
+        cleanupStatus.stringValue = text
+    }
 
     func setCleanupEnabled(_ enabled: Bool) {
         cleanupButton?.isEnabled = enabled
@@ -481,7 +561,7 @@ private final class MetricCardView: DashboardCardView {
         progress.percentage = snapshot.percentages[metric]
         percentage.stringValue = snapshot.percentages[metric].map { MetricMath.percentage($0) } ?? value.stringValue
         if metric == .disk, let disk = snapshot.disk {
-            detail.stringValue = "总容量 \(DiskFormatter.format(bytes: disk.totalBytes)) · 已用 \(DiskFormatter.format(bytes: disk.usedBytes))\n剩余 \(DiskFormatter.format(bytes: disk.availableBytes)) · 进度为已用比例"
+            detail.stringValue = "已用 \(DiskFormatter.format(bytes: disk.usedBytes))  /  总容量 \(DiskFormatter.format(bytes: disk.totalBytes))"
         } else if metric == .disk { detail.stringValue = "暂时无法读取磁盘容量" }
         else if metric == .memory { detail.stringValue = "已使用内存 ÷ 物理内存" }
         else if metric == .gpu { detail.stringValue = value.stringValue == "不可用" ? "驱动未提供有效使用率" : "设备使用率 · 取决于驱动支持" }
@@ -510,9 +590,10 @@ final class MetricColorButton: NSColorWell {
 @MainActor
 final class MetricProgressView: NSView {
     private var hosting: NSHostingView<NativeMetricProgress>!
-    var color: NSColor = .labelColor { didSet { updateProgress() } }
+    var color: NSColor = .labelColor { didSet { if color != oldValue { updateProgress() } } }
     var percentage: Double? {
         didSet {
+            guard percentage != oldValue else { return }
             setAccessibilityValue(validPercentage.map { MetricMath.percentage($0) } ?? "不可用")
             updateProgress()
         }

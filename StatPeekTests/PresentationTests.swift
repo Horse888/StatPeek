@@ -2,8 +2,13 @@ import AppKit
 import XCTest
 
 final class PresentationTests: XCTestCase {
-    private let screen = NSRect(x: 0, y: 0, width: 1440, height: 870)
-    private let anchor = NSRect(x: 1200, y: 870, width: 107, height: 24)
+    @MainActor private var screen: NSRect { Self.fixtureScreen }
+    @MainActor static var fixtureScreen: NSRect {
+        let screens = NSScreen.screens
+        let frame = screens.dropFirst().first { !$0.frame.intersects(screens[0].frame) && $0.visibleFrame.height >= 900 && $0.visibleFrame.width >= 1450 }?.visibleFrame
+        return NSRect(x: frame?.minX ?? -9000, y: frame?.minY ?? -9000, width: 1440, height: 870)
+    }
+    @MainActor private var anchor: NSRect { NSRect(x: screen.minX + 800, y: screen.maxY, width: 107, height: 24) }
 
     @MainActor
     func testCleanupAuthorizationPreservesVisiblePanelUntilExplicitDismissal() {

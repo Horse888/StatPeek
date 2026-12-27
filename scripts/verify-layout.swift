@@ -11,22 +11,8 @@ struct LayoutVerification {
         if let path = ProcessInfo.processInfo.environment["STATPEEK_FIXTURE_APP_PATH"] {
             controller.applicationIcon = NSWorkspace.shared.icon(forFile: path)
         }
-        controller.runCleanup = {
-            SpaceCleanup.Report(delta: 125_000_000, seconds: 4.2, outcome: .completed)
-        }
-        controller.runMemoryCleanup = {
-            SpaceCleanup.MemoryReport(outcome: .completed, delta: 350_000_000, seconds: 2.1)
-        }
-        let button = descendants(controller.view).compactMap { $0 as? NSButton }
-            .first { $0.accessibilityIdentifier() == "space-cleanup" }!
-        precondition(button.sendAction(button.action, to: button.target))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            precondition(button.isEnabled)
-            let memory = descendants(controller.view).compactMap { $0 as? NSButton }
-                .first { $0.accessibilityIdentifier() == "memory-cleanup" }!
-            precondition(memory.sendAction(memory.action, to: memory.target))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                precondition(memory.isEnabled)
+        Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+            MainActor.assumeIsolated {
                 do { try render(controller: controller) } catch {
                     FileHandle.standardError.write(Data("\(error)\n".utf8))
                     Darwin.exit(1)
@@ -61,12 +47,28 @@ struct LayoutVerification {
         controller.update(snapshot: snapshot, selection: selection)
         controller.updateLoginItem(status: .enabled, error: nil)
         controller.updateDiskHistory(store: store, nextRecordingDate: start.addingTimeInterval(2700), error: nil)
+        let home = output.appendingPathComponent("sandbox")
+        let logs = home.appendingPathComponent(DiskCleanup.Kind.npm.directory)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data(repeating: 42, count: 4_200_000).write(to: logs.appendingPathComponent("2026-01-12T11_10_01_345Z-debug-0.log"))
+        controller.scanDisk = { try DiskCleanup(home: home).scan(now: .now.addingTimeInterval(31 * 86400)) }
+        controller.runCleanup = { _ in fatalError("Review must not perform a cleanup") }
+        controller.inspectDisk()
+        let deadline = Date().addingTimeInterval(5)
+        let ready = descendants(controller.view).first { $0.accessibilityIdentifier() == "space-cleanup" } as! NSButton
+        while !ready.isEnabled && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        precondition(ready.isEnabled, "Expected a checked candidate")
         let fields = descendants(controller.view).compactMap { $0 as? NSTextField }
         fields.first { $0.accessibilityIdentifier() == "app-version" }?.stringValue = ProcessInfo.processInfo.environment["STATPEEK_FIXTURE_VERSION"] ?? "测试夹具"
         let scroll = descendants(controller.view).compactMap { $0 as? NSScrollView }.first!
         let document = scroll.documentView!
         let historyRange = descendants(controller.view).compactMap { $0 as? NSSegmentedControl }
             .first { $0.accessibilityIdentifier() == "history-range" }!
+        guard let target = NSScreen.screens.dropFirst().first(where: {
+            !$0.frame.intersects(NSScreen.screens[0].frame) && $0.visibleFrame.height > 960 && $0.visibleFrame.width > 1100
+        }) else { fatalError("An independent extended display is required") }
+        let origin = target.visibleFrame.origin
         var states: [[String: Any]] = []
         var sequence = 0
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
@@ -80,9 +82,10 @@ struct LayoutVerification {
             for limit: CGFloat in [1378, 736, 568, 448] {
                 presentation.close()
                 controller.prepareToShow(availableHeight: limit)
-                let area = NSRect(x: 30, y: 80, width: 320, height: controller.view.frame.height + 12)
-                let anchor = NSRect(x: 100, y: area.maxY, width: 107, height: 24)
+                let area = NSRect(x: origin.x + 430, y: origin.y + 40, width: 430, height: controller.view.frame.height + 12)
+                let anchor = NSRect(x: origin.x + 640, y: area.maxY, width: 107, height: 24)
                 presentation.toggle(anchor: anchor, visibleFrame: area, activate: false)
+                precondition(target.visibleFrame.contains(window.frame))
                 let maximumOffset = max(0, document.frame.height - scroll.contentView.bounds.height)
                 for (position, offset) in [("top", CGFloat.zero), ("middle", maximumOffset / 2), ("bottom", maximumOffset)] {
                     if maximumOffset == 0 && position != "top" { continue }
@@ -116,11 +119,30 @@ struct LayoutVerification {
                     }
                     precondition(FileManager.default.fileExists(atPath: acknowledgement.path), "Screenshot driver did not acknowledge")
                     states.append(state)
+                    if limit == 1378 {
+                        let button = descendants(controller.view).compactMap { $0 as? NSButton }
+                            .first { $0.accessibilityIdentifier() == "cleanup-details" }!
+                        precondition(button.sendAction(button.action, to: button.target))
+                        RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+                        let child = window.childWindows!.first(where: \.isVisible)!
+                        child.ignoresMouseEvents = true
+                        precondition(target.visibleFrame.contains(child.frame) && !NSApp.isActive)
+                        precondition(descendants(child.contentView!).contains { ($0 as? NSTextView)?.string.contains("debug-0.log") == true })
+                        sequence += 1
+                        let detail: [String: Any] = ["sequence": sequence, "name": name + "-review", "window": child.windowNumber]
+                        try JSONSerialization.data(withJSONObject: detail).write(to: output.appendingPathComponent("state.json"), options: .atomic)
+                        let ack = output.appendingPathComponent("ack-\(sequence)")
+                        while !FileManager.default.fileExists(atPath: ack.path), Date() < timeout {
+                            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                        }
+                        window.cancelOperation(nil)
+                        precondition(!child.isVisible && window.isVisible)
+                    }
                 }
             }
             presentation.close()
-            let anchor = NSRect(x: 100, y: 700, width: 107, height: 24)
-            let area = NSRect(x: 30, y: 80, width: 1440, height: 700)
+            let anchor = NSRect(x: origin.x + 640, y: origin.y + 700, width: 107, height: 24)
+            let area = NSRect(x: origin.x + 430, y: origin.y + 80, width: 600, height: 700)
             for click in 1...500 {
                 let stale = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 0, y: 0), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,

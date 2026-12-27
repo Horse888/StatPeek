@@ -2,6 +2,32 @@ import AppKit
 import XCTest
 
 final class StatusStripRenderingTests: XCTestCase {
+    func testReplicaOnlyChangesWithVisibleContentOrAppearance() throws {
+        let suite = "StatPeekReplica.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let selection = MetricSelection(defaults: defaults)
+        selection.toggle(.cpu)
+        var values: [Metric: String] = [.disk: "99.9G", .memory: "50.0%"]
+        func state(_ appearance: NSAppearance.Name = .aqua, height: CGFloat = 24) -> StatusStripState {
+            StatusStripState(readings: values, selection: selection, appearance: appearance, height: height)
+        }
+        let first = state()
+        values[.cpu] = "80.0%"
+        selection.setColor(.red, for: .cpu)
+        XCTAssertEqual(first, state())
+        XCTAssertNotEqual(first, state(.darkAqua))
+        XCTAssertNotEqual(first, state(height: 28))
+        selection.setColor(.orange, for: .disk)
+        XCTAssertNotEqual(first, state())
+        let second = state()
+        values[.disk] = "99.8G"
+        XCTAssertNotEqual(second, state())
+        let third = state()
+        selection.toggle(.cpu)
+        XCTAssertNotEqual(third, state())
+    }
+
     func testMonospacedNumbersAndLabelsFitReservedSpace() {
         XCTAssertEqual(StatusStripText.width("111.1%"), StatusStripText.width("888.8%"), accuracy: 0.01)
         for metric in Metric.allCases {

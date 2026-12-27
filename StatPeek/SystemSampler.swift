@@ -7,11 +7,11 @@ final class SystemSampler {
 
     func resetCPU() { previousCPU = nil }
 
-    func sample(_ metrics: Set<Metric>) -> MetricSnapshot {
+    func sample(_ metrics: Set<Metric>, disk: () -> DiskCapacity? = { DiskSpaceReader.snapshot()?.capacity }) -> MetricSnapshot {
         var snapshot = MetricSnapshot()
         for metric in Metric.allCases where metrics.contains(metric) {
             if metric == .disk {
-                snapshot.disk = DiskSpaceReader.snapshot()?.capacity
+                snapshot.disk = disk()
                 snapshot.readings[metric] = snapshot.disk.map { DiskFormatter.format(bytes: $0.availableBytes) } ?? "不可用"
                 snapshot.percentages[metric] = snapshot.disk?.usedPercentage
                 continue
@@ -103,5 +103,33 @@ final class SystemSampler {
             service = IOIteratorNext(iterator)
         }
         return MetricMath.gpuUsage(from: readings)
+    }
+}
+
+/// A single worker keeps volume queries and IORegistry lookups off the UI thread.
+actor MetricsWorker {
+    private let sampler = SystemSampler()
+    private var cached: (checked: ContinuousClock.Instant, free: Int64, disk: DiskCapacity)?
+
+    func sample(_ metrics: Set<Metric>, visible: Bool) -> MetricSnapshot {
+        if !metrics.contains(.cpu) { sampler.resetCPU() }
+        return sampler.sample(metrics) { diskCapacity(visible: visible) }
+    }
+
+    // Query free blocks every tick. Recheck Finder's more expensive reclaimable-space
+    // estimate when the displayed figure could change, at least every 30s and on open.
+    private func diskCapacity(visible: Bool) -> DiskCapacity? {
+        var fs = statfs()
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        guard statfs(home.path, &fs) == 0 else { return DiskSpaceReader.snapshot()?.capacity }
+        let free = Int64(fs.f_bavail) * Int64(fs.f_bsize)
+        if !visible, let cached, cached.checked.duration(to: .now) < .seconds(30),
+           DiskFormatter.format(bytes: cached.disk.availableBytes + (free - cached.free)) ==
+           DiskFormatter.format(bytes: cached.disk.availableBytes) {
+            return cached.disk
+        }
+        guard let disk = DiskSpaceReader.snapshot()?.capacity else { cached = nil; return nil }
+        cached = (.now, free, disk)
+        return disk
     }
 }
