@@ -125,6 +125,49 @@ extension DiskCleanup {
         }
     }
 
+    // Positive format checks only for narrow, regenerable cache types.
+    // Read a bounded prefix from the same inode. Never execute or deserialize it.
+    func verifiedCache(_ kind: Kind, parent: String, name: String, fd: Int32, info: stat) -> Bool {
+        guard [.flutter, .python, .ruff, .go, .gradle].contains(kind) else { return false }
+        let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        var current = stat()
+        guard fstat(file, &current) == 0, current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+              current.st_size == info.st_size, current.st_mode & S_IFMT == S_IFREG else { return false }
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        let count = buffer.withUnsafeMutableBytes { pread(file, $0.baseAddress, $0.count, 0) }
+        guard count > 16 else { return false }
+        let bytes = buffer.prefix(count)
+        switch kind {
+        case .flutter:
+            return parent == kind.directory && bytes.starts(with: [0x90, 0xab, 0xcd, 0xef])
+                && isPlain(home.path + "/test", directory: true)
+        case .python:
+            let source = home.path + "/src/" + name.prefix { $0 != "." } + ".py"
+            var py = stat()
+            guard parent == kind.directory, isPlain(String(source), directory: false),
+                  lstat(String(source), &py) == 0, py.st_mode & S_IFMT == S_IFREG,
+                  py.st_dev == info.st_dev, bytes[2...7].elementsEqual([13, 10, 0, 0, 0, 0]),
+                  bytes[16] & 0x7f == 0x63 else { return false }
+            // Timestamp-based CPython cache: source modification time and size.
+            func word(_ start: Int) -> UInt32 {
+                bytes[start..<(start + 4)].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
+            }
+            return word(8) == UInt32(truncatingIfNeeded: py.st_mtimespec.tv_sec)
+                && word(12) == UInt32(exactly: py.st_size)
+        case .ruff:
+            return bytes.starts(with: home.path.utf8) && isPlain(home.path + "/.ruff_cache/CACHEDIR.TAG", directory: false)
+        case .go:
+            return parent == kind.directory + "/" + String(name.prefix(2)) && name.hasSuffix("-a")
+                && bytes.starts(with: ("v1 " + name.dropLast(2) + " ").utf8)
+        case .gradle:
+            // Existing Mole ledger and non-redirected root checks still apply.
+            return parent == kind.directory && bytes.starts(with: [0x1f, 0x8b, 8])
+        default: return false
+        }
+    }
+
     private func projectFolders(_ kind: Kind) -> [String] {
         switch kind {
         case .dex:
@@ -152,7 +195,8 @@ extension DiskCleanup {
                   (try? engine.git(["rev-parse", "--show-toplevel"])) == base.path + "\n",
                   (try? engine.git(["diff-index", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"])) != nil
             else { continue }
-            for item in items where !engine.protected(item.relativePath, by: rules) && !Task.isCancelled {
+            for item in items where !Task.isCancelled {
+                guard engine.matchingRules(item.relativePath, by: rules) == item.matchedRules else { continue }
                 guard engine.projectFileValid(item.kind, parent: item.parent, name: item.name),
                       (try? engine.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", item.relativePath]))
                         == item.relativePath + "\0" else { continue }
@@ -264,12 +308,16 @@ extension DiskCleanup {
                                   !Task.isCancelled, .now < deadline else { limited = true; break }
                             guard let item = engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
                                                               cutoff: Int.max, rules: [], volume: volume) else { continue }
-                            if engine.protected(item.relativePath, by: rules) {
-                                notes.append(Note(item, "Mole 保护名单 · " + kind.effect))
+                            let cutoff = Int(now.timeIntervalSince1970) - Self.minimumAge
+                            if let verified = engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
+                                                               cutoff: cutoff, rules: rules, volume: volume, manual: true) {
+                                candidates.append(verified)
                             } else if engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
-                                        cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: volume) == nil {
+                                                       cutoff: cutoff, rules: [], volume: volume) == nil {
                                 notes.append(Note(item, "近 30 天有活动 · " + kind.effect))
-                            } else { candidates.append(item) }
+                            } else {
+                                notes.append(Note(item, "Mole 保护名单 · 未验证为可重建缓存。"))
+                            }
                         }
                     }
                 }

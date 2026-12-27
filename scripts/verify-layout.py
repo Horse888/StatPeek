@@ -71,7 +71,7 @@ def main():
                     process.wait()
         result = json.loads((output / 'result.json').read_text())
         if args.mole:
-            assert len(seen) == 4 and result['confirmed'] is False
+            assert len(seen) == (6 if result['reviewedException'] else 4) and result['confirmed'] is False
             print(f"Mole scan completed in {result['seconds']:.1f}s without confirmation: {output}")
             return
         if args.status_strip:

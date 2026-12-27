@@ -55,9 +55,9 @@ final class CleanupReview: NSViewController {
     var onDeepScan: (() -> Void)?
     var onStop: (() -> Void)?
     var onRescan: (() -> Void)?
-    var onConfirm: (() -> Void)?
+    var onConfirm: ((DiskCleanup.Plan) -> Void)?
     var onCancel: (() -> Void)?
-    var approvedPlan: DiskCleanup.Plan? { confirming ? plan?.selecting(selected) : nil }
+    var reviewedSelection: DiskCleanup.Plan? { confirming ? plan?.selecting(selected) : nil }
 
     init(plan: DiskCleanup.Plan?, failure: String? = nil) {
         self.plan = plan
@@ -127,9 +127,19 @@ final class CleanupReview: NSViewController {
 
     private func rows(_ plan: DiskCleanup.Plan) -> [Row] {
         var rows = [Row]()
+        let visible = plan.items.enumerated().filter {
+            $0.element.volume.external == external && (!confirming || selected.contains($0.offset))
+        }
+        let exceptions = visible.filter(\.element.needsException)
+        let total = exceptions.reduce(Int64.zero) { $0 + $1.element.bytes }
+        let heading = "保护名单内 · 可重建  \(exceptions.count) 项 · \(DiskFormatter.format(bytes: total))B"
+        for (index, item) in exceptions {
+            rows.append(Row(group: heading, title: item.kind.rawValue, path: item.path,
+                            amount: DiskFormatter.format(bytes: item.bytes) + "B",
+                            effect: item.kind.effect, index: index))
+        }
         for review in [false, true] {
-            for (index, item) in plan.items.enumerated() where item.volume.external == external &&
-                item.kind.needsReview == review && (!confirming || selected.contains(index)) {
+            for (index, item) in visible where !item.needsException && item.kind.needsReview == review {
                 rows.append(Row(group: review ? "需复核" : "可重建", title: item.kind.rawValue,
                                 path: item.path, amount: DiskFormatter.format(bytes: item.bytes) + "B",
                                 effect: item.kind.effect, index: index))
@@ -153,7 +163,10 @@ final class CleanupReview: NSViewController {
 
     private func render() {
         view.subviews.forEach { $0.removeFromSuperview() }
-        let headline = confirming ? "确认所选文件" : scanning ? "正在预扫描…" :
+        let hasExceptions = plan?.items.enumerated().contains {
+            $0.element.volume.external == external && $0.element.needsException && (!confirming || selected.contains($0.offset))
+        } == true
+        let headline = confirming ? (hasExceptions ? "确认本次放行" : "确认所选文件") : scanning ? "正在预扫描…" :
             failure != nil ? "深度扫描未完成" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
         label(headline, .init(x: 18, y: 466, width: 212, height: 26), 17, .semibold)
         if !confirming {
@@ -202,6 +215,9 @@ final class CleanupReview: NSViewController {
                 toggle.state = selected.contains(index) ? .on : .off
                 toggle.isEnabled = plan?.expired == false
                 toggle.setAccessibilityIdentifier("cleanup-item")
+                if plan?.items[index].needsException == true {
+                    toggle.setAccessibilityHelp("当前在 Mole 保护名单中，仅本次可放行。")
+                }
                 toggle.setAccessibilityLabel([row.title, row.amount, row.path, row.effect].joined(separator: "，"))
                 list.addSubview(toggle)
             } else {
@@ -251,7 +267,10 @@ final class CleanupReview: NSViewController {
             button("", "chevron.right", "next-page", #selector(nextPage), 379, 76, 36).isEnabled = page + 1 < pages
         }
         let readOnly = plan?.mole != nil && !all.isEmpty && all.allSatisfy { $0.index == nil }
-        let hint = confirming ? "将永久删除上列已选文件。占用、变化或受保护的文件会跳过。" :
+        let hint = hasExceptions && confirming ? "将永久删除勾选文件，仅本次放行，Mole 保护名单保持不变。" :
+            hasExceptions ? (plan?.partial == true ? "仅展示部分结果。勾选并确认后仅本次放行，不修改保护名单。" :
+                "仅列出可重建且闲置超过 30 天的保护项。确认仅对本次有效。") :
+            confirming ? "将永久删除上列已选文件。占用、变化或受保护的文件会跳过。" :
             scanning || failure != nil ? "尚未生成清单，不会执行清理。" :
             plan?.partial == true ? "仅展示已核验的部分结果。未查明的文件不会清理。" :
             readOnly ? "此盘仅有受保护或未通过核验的项目。目录与子项占用不累加。" :
@@ -260,7 +279,7 @@ final class CleanupReview: NSViewController {
         button(confirming ? "返回修改" : "快速检查", confirming ? "chevron.backward" : "arrow.clockwise",
                "rescan-cleanup", #selector(rescanFiles), 14, 14, 111).isEnabled = !scanning
         button("取消", "xmark", "cancel-review", #selector(cancelReview), 190, 14, 82)
-        confirm = button(confirming ? "确认清理" : "核对所选", confirming ? "trash" : "checklist",
+        confirm = button(confirming ? (hasExceptions ? "放行并清理" : "确认清理") : "核对所选", confirming ? "trash" : "checklist",
                          "confirm-cleanup", #selector(confirmFiles(_:)), 280, 14, 136, tint: confirming ? .systemRed : .systemBlue)
         updateSelection()
     }
@@ -305,7 +324,10 @@ final class CleanupReview: NSViewController {
     @objc private func confirmFiles(_ sender: NSButton) {
         guard sender === confirm, sender.isEnabled, !scanning else { return }
         guard plan?.selecting(selected) != nil else { reset(); return }
-        if confirming { sender.isEnabled = false; onConfirm?() }
-        else { confirming = true; page = 0; render() }
+        if confirming {
+            guard let approved = plan?.confirmedSelection(selected) else { reset(); return }
+            sender.isEnabled = false
+            onConfirm?(approved)
+        } else { confirming = true; page = 0; render() }
     }
 }

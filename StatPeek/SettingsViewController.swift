@@ -328,7 +328,14 @@ final class SettingsViewController: NSViewController {
             if result.mole != nil && result.items.isEmpty && !result.notes.isEmpty && !result.partial {
                 card.cleanupStatus.stringValue = "可选 0 B · 查看占用"
             }
-            card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
+            let exceptions = result.items.filter(\.needsException).count
+            if exceptions > 0 {
+                let prefix = result.partial ? "部分可选" : "手动可选"
+                card.cleanupStatus.stringValue = "\(prefix) · \(result.amount)"
+                card.cleanupStatus.toolTip = "共 \(result.items.count) 项，其中 \(exceptions) 项需要本次放行。"
+            } else {
+                card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
+            }
         } else {
             card.cleanupStatus.stringValue = "检查失败"
             card.cleanupStatus.toolTip = failure
@@ -409,9 +416,9 @@ final class SettingsViewController: NSViewController {
             self?.inspectDisk(force: true, showDetails: true)
         }
         content.onCancel = { [weak self] in self?.review.close() }
-        content.onConfirm = { [weak self, weak content] in
+        content.onConfirm = { [weak self, weak content] plan in
             guard let self, self.inspection == nil, self.review.isShown, let content, self.review.contentViewController === content,
-                  let plan = content.approvedPlan, !plan.items.isEmpty else { return }
+                  content.plan?.checked == plan.checked, !plan.items.isEmpty else { return }
             self.review.close()
             if plan.expired { self.inspectDisk(showDetails: true); return }
             self.beginCleanup(.disk, approved: plan)

@@ -193,6 +193,47 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
+    func testProtectedCacheRequiresSecondActionAndOnlyConfirmsChosenFile() throws {
+        let home = try isolatedCleanupHome()
+        let config = home.appendingPathComponent(".config/mole")
+        let root = home.appendingPathComponent(DiskCleanup.Kind.go.directory + "/ab")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for dir in [root, config] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try Data("~/Library/Caches/go-build\n".utf8).write(to: config.appendingPathComponent("whitelist"))
+        let key = String(repeating: "ab", count: 32)
+        let line = Data("v1 \(key) \(key)                63206  1796558735496391000\n".utf8)
+        for suffix in ["-a", "-d"] { try line.write(to: root.appendingPathComponent(key + suffix)) }
+        let date = Date().addingTimeInterval(31 * 86400)
+        let engine = DiskCleanup(home: home)
+        XCTAssertTrue(try engine.scan(now: date).items.isEmpty)
+        let plan = try engine.scan(now: date, mole: mockMole(home, []))
+        XCTAssertEqual(plan.items.map(\.name), [key + "-a"])
+        let review = CleanupReview(plan: plan)
+        var confirmed = [DiskCleanup.Plan]()
+        review.onConfirm = { confirmed.append($0) }
+        func button(_ id: String) throws -> NSButton {
+            try XCTUnwrap(descendants(review.view).first { $0.accessibilityIdentifier() == id } as? NSButton)
+        }
+        let toggle = try button("cleanup-item")
+        XCTAssertEqual(toggle.state, .off)
+        XCTAssertFalse(try button("confirm-cleanup").isEnabled)
+        toggle.state = .on
+        XCTAssertTrue(toggle.sendAction(toggle.action, to: toggle.target))
+        let first = try button("confirm-cleanup")
+        XCTAssertTrue(first.sendAction(first.action, to: first.target))
+        XCTAssertEqual(review.reviewedSelection?.exceptionsConfirmed, false)
+        XCTAssertTrue(confirmed.isEmpty)
+        let second = try button("confirm-cleanup")
+        XCTAssertEqual(second.title, "放行并清理")
+        XCTAssertTrue(second.sendAction(second.action, to: second.target))
+        XCTAssertTrue(second.sendAction(second.action, to: second.target))
+        XCTAssertEqual(confirmed.count, 1)
+        XCTAssertEqual(confirmed.first?.exceptionsConfirmed, true)
+        XCTAssertEqual(confirmed.first?.items.map(\.name), [key + "-a"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(key + "-a").path))
+    }
+
+    @MainActor
     func testSwitchVolumeAndRefreshDiscardHiddenChoices() throws {
         let home = try isolatedCleanupHome()
         let root = home.appendingPathComponent(DiskCleanup.Kind.npm.directory)
@@ -220,17 +261,17 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(try control("confirm-cleanup").isEnabled)
         }
         try select()
-        XCTAssertNil(review.approvedPlan)
+        XCTAssertNil(review.reviewedSelection)
         try change(1)
         XCTAssertFalse(descendants(review.view).contains { $0.accessibilityIdentifier() == "cleanup-item" })
         try change(0)
         try select()
         let verify = try control("confirm-cleanup")
         XCTAssertTrue(verify.sendAction(verify.action, to: verify.target))
-        XCTAssertEqual(review.approvedPlan?.items.count, 1)
+        XCTAssertEqual(review.reviewedSelection?.items.count, 1)
         XCTAssertFalse(try control("cleanup-volumes").isEnabled)
         review.update(plan: plan)
-        XCTAssertNil(review.approvedPlan)
+        XCTAssertNil(review.reviewedSelection)
         XCTAssertFalse(try control("confirm-cleanup").isEnabled)
     }
 

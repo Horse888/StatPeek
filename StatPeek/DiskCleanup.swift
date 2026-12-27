@@ -87,6 +87,8 @@ struct DiskCleanup: Sendable {
         let bytes: Int64
         let base: URL
         let volume: Volume
+        let matchedRules: [String]
+        var needsException: Bool { !matchedRules.isEmpty }
         var path: String { base.path + "/" + relativePath }
         fileprivate let directoryID: ino_t
         fileprivate let device: dev_t
@@ -105,6 +107,15 @@ struct DiskCleanup: Sendable {
         let checked: ContinuousClock.Instant
         let mole: MolePreview?
         let notes: [Note]
+
+        private(set) var exceptionsConfirmed = false
+
+        // A preview or an intermediate selection alone never authorizes a bypass.
+        func confirmedSelection(_ indices: IndexSet) -> Plan? {
+            guard var result = selecting(indices) else { return nil }
+            result.exceptionsConfirmed = mole != nil
+            return result
+        }
 
         func selecting(_ indices: IndexSet) -> Plan? {
             guard !indices.isEmpty, !expired, indices.allSatisfy(items.indices.contains) else { return nil }
@@ -169,8 +180,12 @@ struct DiskCleanup: Sendable {
     }
 
     func protected(_ relative: String, by patterns: [String]) -> Bool {
+        !matchingRules(relative, by: patterns).isEmpty
+    }
+
+    func matchingRules(_ relative: String, by patterns: [String]) -> [String] {
         let path = home.path + "/" + relative
-        return patterns.contains { $0 == "/" || fnmatch($0, path, FNM_CASEFOLD | FNM_LEADING_DIR) == 0 }
+        return patterns.filter { $0 == "/" || fnmatch($0, path, FNM_CASEFOLD | FNM_LEADING_DIR) == 0 }
     }
 
     func withDirectory(_ relative: String, _ body: (Int32, stat) throws -> Void) throws {
@@ -188,15 +203,19 @@ struct DiskCleanup: Sendable {
     }
 
     func candidate(_ kind: Kind, parent: String, name: String, fd: Int32, directory: stat,
-                           cutoff: Int, rules: [String], volume: Volume) -> Item? {
+                           cutoff: Int, rules: [String], volume: Volume, manual: Bool = false) -> Item? {
         var s = stat()
         guard kind.matches(name), fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0,
               s.st_mode & S_IFMT == S_IFREG, s.st_uid == getuid(), s.st_dev == directory.st_dev,
               s.st_nlink == 1, s.st_flags == 0, s.st_blocks > 0, s.st_size > 0,
-              max(s.st_atimespec.tv_sec, s.st_mtimespec.tv_sec, s.st_ctimespec.tv_sec) < cutoff,
-              !protected(parent + "/" + name, by: rules) else { return nil }
+              max(s.st_atimespec.tv_sec, s.st_mtimespec.tv_sec, s.st_ctimespec.tv_sec) < cutoff else { return nil }
+        let matches = matchingRules(parent + "/" + name, by: rules)
+        if !matches.isEmpty {
+            guard manual, volume.local, volume.id != nil,
+                  verifiedCache(kind, parent: parent, name: name, fd: fd, info: s) else { return nil }
+        }
         return Item(kind: kind, parent: parent, name: name, bytes: s.st_blocks * 512, base: home, volume: volume,
-                    directoryID: directory.st_ino, device: s.st_dev, inode: s.st_ino, size: s.st_size,
+                    matchedRules: matches, directoryID: directory.st_ino, device: s.st_dev, inode: s.st_ino, size: s.st_size,
                     changed: s.st_ctimespec.tv_sec, nanos: s.st_ctimespec.tv_nsec)
     }
 
@@ -268,7 +287,10 @@ struct DiskCleanup: Sendable {
             if kind.requiresMole && !targets.contains(root) && !targets.contains(where: { $0.hasPrefix(root + "/") }) {
                 continue
             }
-            if protected(root, by: rules) { excluded.insert(kind); continue }
+            if protected(root, by: rules) {
+                excluded.insert(kind)
+                guard mole != nil && (kind == .go || kind == .gradle) else { continue }
+            }
             do {
                 // Go uses fixed hexadecimal shards. Never follow arbitrary subdirectories.
                 let folders = kind == .go ? (0...255).map { root + String(format: "/%02x", $0) } : [root]
@@ -293,7 +315,7 @@ struct DiskCleanup: Sendable {
                             if kind == .go && !name.hasPrefix(parent.suffix(2)) { continue }
                             if kind.requiresMole && !targets.contains(root) && !targets.contains(parent + "/" + name) { continue }
                             if let item = candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
-                                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: volume),
+                                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: volume, manual: mole != nil),
                                seen.insert(item.inode).inserted {
                                 items.append(item)
                             }
@@ -322,7 +344,7 @@ struct DiskCleanup: Sendable {
             }
         }
         if mole != nil {
-            for kind in Kind.allCases where unavailable.contains(kind) || excluded.contains(kind) {
+            for kind in Kind.allCases where !kind.project && (unavailable.contains(kind) || excluded.contains(kind)) && !idle.contains(where: { $0.kind == kind }) {
                 let url = home.appendingPathComponent(kind.directory).resolvingSymlinksInPath()
                 notes.append(Note(kind.rawValue, url, unavailable.contains(kind) ? "未测得" : "已保护", kind.effect))
             }
@@ -334,6 +356,7 @@ struct DiskCleanup: Sendable {
     func apply(_ plan: Plan, now: Date = Date(),
                remove: (Int32, String, Int32) -> Int32 = { unlinkat($0, $1, $2) }) -> SpaceCleanup.DiskOutcome {
         guard !plan.expired, !plan.items.isEmpty, Set(plan.items.map(\.device)).count == 1 else { return .failed }
+        guard plan.exceptionsConfirmed || !plan.items.contains(where: \.needsException) else { return .failed }
         var removed = 0
         for batch in batches(plan.items) {
             guard !Task.isCancelled, !plan.expired else { break }
@@ -358,7 +381,8 @@ struct DiskCleanup: Sendable {
                                                Int32(MemoryLayout<pid_t>.size)) == 0 else { return }
                     }
                     guard engine.candidate(item.kind, parent: item.parent, name: item.name, fd: fd, directory: directory,
-                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: item.volume) == item else { return }
+                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: item.volume,
+                                    manual: plan.exceptionsConfirmed && item.needsException) == item else { return }
                     var current = stat()
                     guard fstatat(fd, item.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
                           current.st_dev == item.device, current.st_ino == item.inode,

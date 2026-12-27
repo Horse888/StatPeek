@@ -125,7 +125,26 @@ struct LayoutVerification {
             precondition(selector.sendAction(selector.action, to: selector.target))
             precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             try capture(4, "external", child)
-            let report: [String: Any] = ["seconds": elapsed, "confirmed": false]
+            let internalDrive = descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-volumes" } as! NSSegmentedControl
+            internalDrive.selectedSegment = 0
+            precondition(internalDrive.sendAction(internalDrive.action, to: internalDrive.target))
+            var checkedException = false
+            if let check = descendants(child.contentView!).compactMap({ $0 as? NSButton }).first(where: {
+                $0.accessibilityIdentifier() == "cleanup-item" && $0.accessibilityHelp()?.contains("仅本次") == true
+            }) {
+                precondition(check.state == .off && !button(child.contentView!, "confirm-cleanup").isEnabled)
+                check.state = .on
+                precondition(check.sendAction(check.action, to: check.target))
+                try capture(5, "selected", child)
+                let verify = button(child.contentView!, "confirm-cleanup")
+                precondition(verify.isEnabled && verify.sendAction(verify.action, to: verify.target))
+                precondition(button(child.contentView!, "confirm-cleanup").title == "放行并清理")
+                try capture(6, "review", child)
+                let cancel = button(child.contentView!, "cancel-review")
+                precondition(cancel.sendAction(cancel.action, to: cancel.target))
+                checkedException = true
+            }
+            let report: [String: Any] = ["seconds": elapsed, "confirmed": false, "reviewedException": checkedException]
             try JSONSerialization.data(withJSONObject: report).write(to: output.appendingPathComponent("result.json"))
             return
         }

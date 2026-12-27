@@ -244,10 +244,63 @@ final class DiskCleanupTests: XCTestCase {
             let locked = try engine.scan(now: future, mole: mole)
             XCTAssertTrue(locked.items.isEmpty)
             XCTAssertTrue(locked.notes.contains { $0.path.hasSuffix(pyc) && $0.reason.contains("保护名单") })
+            let kernel = base.appendingPathComponent("build/test_cache/build/" + flutter)
+            try fm.createDirectory(at: base.appendingPathComponent("test"), withIntermediateDirectories: true)
+            try (Data([0x90, 0xab, 0xcd, 0xef]) + Data(repeating: 2, count: 8192)).write(to: kernel)
+            let prepared = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(prepared.items.map(\.name), [flutter])
+            XCTAssertTrue(prepared.items.allSatisfy(\.needsException))
+            let chosen = try XCTUnwrap(prepared.confirmedSelection([0]))
+            var wouldRemove = [String]()
+            XCTAssertEqual(engine.apply(chosen, now: future) { _, name, _ in wouldRemove.append(name); return 0 }, .completed)
+            XCTAssertEqual(wouldRemove, [flutter])
+            try Data("changed".utf8).write(to: base.appendingPathComponent("src/module.py"))
+            XCTAssertEqual(engine.apply(chosen, now: future, remove: unexpectedRemoval), .skipped(1))
             try Data().write(to: config.appendingPathComponent("whitelist"))
             try Data("changed".utf8).write(to: base.appendingPathComponent("src/module.py"))
             XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(4))
             XCTAssertTrue(fm.fileExists(atPath: base.appendingPathComponent("src/__pycache__/" + pyc).path))
+        }
+    }
+
+    func testExceptionNeedsExplicitSubsetUnchangedRulesAndIdleFile() throws {
+        try fixture { engine, _ in
+            let config = engine.home.appendingPathComponent(".config/mole")
+            let folder = engine.home.appendingPathComponent(DiskCleanup.Kind.gradle.directory)
+            for dir in [config, folder] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            let rules = config.appendingPathComponent("whitelist")
+            let original = Data("~/.gradle/caches/*\n".utf8)
+            try original.write(to: rules)
+            let files = ["a","b","c"].map { folder.appendingPathComponent(String(repeating: $0, count: 32)) }
+            let gzip = Data([31,139,8]) + Data(repeating: 0, count: 8192)
+            for url in files.prefix(2) { try gzip.write(to: url) }
+            try Data(repeating: 3, count: 8192).write(to: files[2])
+            let mole = try mockMole(engine.home, [folder.path])
+            XCTAssertTrue(try engine.scan(now: future).items.isEmpty)
+            XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
+            let plan = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(plan.items.count, 2)
+            XCTAssertTrue(plan.items.allSatisfy(\.needsException))
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
+            let index = try XCTUnwrap(plan.items.firstIndex { $0.path == files[0].path })
+            let preview = try XCTUnwrap(plan.selecting([index]))
+            XCTAssertEqual(engine.apply(preview, now: future, remove: unexpectedRemoval), .failed)
+            let confirmed = try XCTUnwrap(plan.confirmedSelection([index]))
+            var recorded = [String]()
+            XCTAssertEqual(engine.apply(confirmed, now: future) { _, name, _ in recorded.append(name); return 0 }, .completed)
+            XCTAssertEqual(recorded, [files[0].lastPathComponent])
+            XCTAssertEqual(try Data(contentsOf: rules), original)
+            let openFile = try FileHandle(forReadingFrom: files[0])
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try openFile.close()
+            try Data("~/.gradle/caches/*\n~/.gradle\n".utf8).write(to: rules)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try Data().write(to: rules)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try original.write(to: rules)
+            try gzip.write(to: files[0], options: .atomic)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            for file in files { XCTAssertTrue(fm.fileExists(atPath: file.path)) }
         }
     }
 
