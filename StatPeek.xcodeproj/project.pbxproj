@@ -61,6 +61,7 @@
 		C0AC95657871098FE7C3FFEA /* MolePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F2834F44830AD4D74CAD729 /* MolePreview.swift */; };
 		C128A0F7A3B2E500D5D2645A /* DiskHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */; };
 		C681B217F74FB5B0621AD523 /* CleanupReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E7C5311E976DAC991AC328B /* CleanupReview.swift */; };
+		D742C5CA20CCF2DB5CAFDB94 /* GradleCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007840A2F3AEC86761A031A7 /* GradleCache.swift */; };
 		DB01BDF97BB8E5D6ABCBF2CD /* StatusStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6D8F607A7BBFBB45DFE0FC1 /* StatusStripView.swift */; };
 		E021DA127E9ECF916F0A49ED /* StatPeekApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BB1B52DA18F0AE5306E6645 /* StatPeekApp.swift */; };
 		E315E9270B78A5F2470E6577 /* AppKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6EE572E265312F47A5C974CD /* AppKit.framework */; };
@@ -69,11 +70,13 @@
 		ED43046DC736B8408673648E /* ZYAppsFooter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ECEC85DC9EB5740DDC3D95D /* ZYAppsFooter.swift */; };
 		EF21FF0B1094BFFBA433724A /* cache_care.py in Resources */ = {isa = PBXBuildFile; fileRef = 46BE03A1006F3C5C62DA7D27 /* cache_care.py */; };
 		F08BFF270E5F164DC745DDF4 /* TieredCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9775D5F9B802ECAB8E10289D /* TieredCleanup.swift */; };
+		F372B60549EE7FD028A7F1D6 /* GradleCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007840A2F3AEC86761A031A7 /* GradleCache.swift */; };
 		F3F517AF36DA6E64C330B43E /* DiskHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */; };
 		F87056D02417F20633333104 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1E825A590F2CD477E4024CD /* SwiftUI.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		007840A2F3AEC86761A031A7 /* GradleCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradleCache.swift; sourceTree = "<group>"; };
 		01831CAFA6F23EB98B3613C0 /* DashboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardTests.swift; sourceTree = "<group>"; };
 		04CE439434C307BD64C8F720 /* GlassSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassSurfaceView.swift; sourceTree = "<group>"; };
 		0EEC2CA6280C05DDF6CA9F88 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -214,6 +217,7 @@
 				96900E040F12D6F67BE7F01A /* DiskHistoryViewController.swift */,
 				2514D72B2626DF5FBC1EE47D /* DiskRecordingController.swift */,
 				04CE439434C307BD64C8F720 /* GlassSurfaceView.swift */,
+				007840A2F3AEC86761A031A7 /* GradleCache.swift */,
 				518F85A4F59D0BDCBCE23035 /* LoginItemController.swift */,
 				39C8B3C0CA4BEDA467302EFF /* Metrics.swift */,
 				D8D23165BEAD66738A4218DB /* MetricSelection.swift */,
@@ -340,6 +344,7 @@
 				568A7916D99820D4B347948A /* DiskHistoryTests.swift in Sources */,
 				7EEC50A81A5FCEAD2E3A6C6B /* DiskHistoryViewController.swift in Sources */,
 				477F523A837ECD236B6C04DF /* GlassSurfaceView.swift in Sources */,
+				D742C5CA20CCF2DB5CAFDB94 /* GradleCache.swift in Sources */,
 				40D1B23E014095B8CD3E7F7F /* LoginItemController.swift in Sources */,
 				9E9AD4DAF41B9A9A57456FBA /* MetricSelection.swift in Sources */,
 				973E5998A2EAAE66EC49CFFF /* Metrics.swift in Sources */,
@@ -372,6 +377,7 @@
 				6D8B49C550A4BF47EBC40D2C /* DiskHistoryViewController.swift in Sources */,
 				7C6764E096FCF7C58273CD8B /* DiskRecordingController.swift in Sources */,
 				A18E1D33121E0A7EFFF144EA /* GlassSurfaceView.swift in Sources */,
+				F372B60549EE7FD028A7F1D6 /* GradleCache.swift in Sources */,
 				AD4B8FB3388A8F7C8A44DEF5 /* LoginItemController.swift in Sources */,
 				91CB1DD5E6A819BB1A7E3D10 /* MetricSelection.swift in Sources */,
 				5F0328C4BFE82FD2E4A95412 /* Metrics.swift in Sources */,
@@ -503,7 +509,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 55;
+				CURRENT_PROJECT_VERSION = 56;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -571,7 +577,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 55;
+				CURRENT_PROJECT_VERSION = 56;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

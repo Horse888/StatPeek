@@ -78,7 +78,7 @@ extension DiskCleanup {
             && info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG)
     }
 
-    private static func sensitive(_ name: String) -> Bool {
+    static func sensitive(_ name: String) -> Bool {
         let lower = name.lowercased()
         return [".app", ".dsym", ".xcarchive", ".framework", ".bundle", ".appex"].contains(where: lower.hasSuffix)
             || ["_codesignature", "dsyms", "signing", "release-artifacts", "android-delivery"].contains(lower)
@@ -128,7 +128,7 @@ extension DiskCleanup {
     // Positive format checks only for narrow, regenerable cache types.
     // Read a bounded prefix from the same inode. Never execute or deserialize it.
     func verifiedCache(_ kind: Kind, parent: String, name: String, fd: Int32, info: stat) -> Bool {
-        guard [.flutter, .python, .ruff, .go, .gradle].contains(kind) else { return false }
+        guard [.flutter, .python, .ruff, .go].contains(kind) else { return false }
         let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard file >= 0 else { return false }
         defer { close(file) }
@@ -161,9 +161,6 @@ extension DiskCleanup {
         case .go:
             return parent == kind.directory + "/" + String(name.prefix(2)) && name.hasSuffix("-a")
                 && bytes.starts(with: ("v1 " + name.dropLast(2) + " ").utf8)
-        case .gradle:
-            // Existing Mole ledger and non-redirected root checks still apply.
-            return parent == kind.directory && bytes.starts(with: [0x1f, 0x8b, 8])
         default: return false
         }
     }
@@ -181,8 +178,8 @@ extension DiskCleanup {
         }
     }
 
-    // Require a clean index and work tree, and positive proof of an ignored,
-    // untracked generated file. Failure, worktree redirects or missing Git lock the row.
+    // Ignore unrelated edits only for verified standalone caches. The path
+    // must be absent from HEAD and the index, and positively ignored by Git.
     func approvedProjects(_ batch: ArraySlice<Item>, rules: [String]) -> Set<String> {
         let projects = Dictionary(grouping: batch.filter(\.kind.project), by: \.base)
         guard !projects.isEmpty, let roots = try? roots() else { return [] }
@@ -192,14 +189,16 @@ extension DiskCleanup {
             guard roots.contains(where: { base.path == $0.path || (base.path.hasPrefix($0.path + "/")
                       && base.pathComponents.count <= $0.pathComponents.count + 2) }),
                   engine.isPlain(base.path + "/.git", directory: true),
-                  (try? engine.git(["rev-parse", "--show-toplevel"])) == base.path + "\n",
-                  (try? engine.git(["diff-index", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"])) != nil
-            else { continue }
+                  (try? engine.git(["rev-parse", "--show-toplevel"])) == base.path + "\n" else { continue }
+            let allowDEX = items.contains { $0.kind == .dex } &&
+                (try? engine.git(["diff-index", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"])) != nil
             for item in items where !Task.isCancelled {
-                guard engine.matchingRules(item.relativePath, by: rules) == item.matchedRules else { continue }
-                guard engine.projectFileValid(item.kind, parent: item.parent, name: item.name),
+                guard engine.matchingRules(item.relativePath, by: rules) == item.matchedRules,
+                      engine.projectFileValid(item.kind, parent: item.parent, name: item.name),
+                      (try? engine.git(["ls-tree", "-z", "HEAD", "--", item.relativePath])) == "",
                       (try? engine.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", item.relativePath]))
                         == item.relativePath + "\0" else { continue }
+                guard item.kind.standalone || allowDEX else { continue }
                 allowed.insert(item.path)
             }
         }
@@ -212,13 +211,27 @@ extension DiskCleanup {
                         notes: inout [Note], limited: inout Bool) throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(45))
         var seen = Set<String>()
-        func measure(_ url: URL, _ title: String, _ reason: String) throws {
+        func measure(_ url: URL, _ title: String, _ reason: String, version: String? = nil) throws {
             try Task.checkCancellation()
             guard notes.count < 240, .now < deadline else { limited = true; return }
             guard isPlain(url.path, directory: true), seen.insert(url.path).inserted else { return }
-            let result = try? output("/usr/bin/du", ["-skPx", url.path])
+            let args = version == nil ? ["-skPx", url.path] : ["-kPx", "-d", "1", url.path]
+            let result = try? output("/usr/bin/du", args)
             try Task.checkCancellation()
-            let kb = result?.split(separator: "\t").first.flatMap { Int64($0) }
+            var kb: Int64?
+            for line in result?.split(separator: "\n") ?? [] {
+                let fields = line.split(separator: "\t", maxSplits: 1)
+                guard fields.count == 2, let size = Int64(fields[0]), size >= 0, size <= Int64.max / 1024 else { continue }
+                if fields[1] == url.path { kb = size; continue }
+                guard let version else { continue }
+                for (child, label, impact) in [
+                    ("transforms", "依赖转换", "多个文件共用索引，单删会破坏转换结果，保留。"),
+                    ("generated-gradle-jars", "生成的 JAR", "版本共享，移除后需重新生成，保留。")
+                ] where fields[1] == url.path + "/" + child {
+                    notes.append(Note(version + " · " + label, url.appendingPathComponent(child),
+                                      DiskFormatter.format(bytes: size * 1024) + "B", impact))
+                }
+            }
             if kb == nil { limited = true }
             notes.append(Note(title, url, kb.map { $0 == 0 ? "0 B" : DiskFormatter.format(bytes: $0 * 1024) + "B" } ?? "未测得", reason))
         }
@@ -233,7 +246,7 @@ extension DiskCleanup {
             switch parts[0] {
             case "Gradle 缓存":
                 path = ".gradle/caches"
-                reason = "含依赖和转换缓存，仅统计占用。子项已计入总量。"
+                reason = "含依赖与转换结果。子项已计入总量，不能整删。"
             case "模拟器数据": path = "Library/Developer/CoreSimulator/Devices"; reason = "可能含应用数据和登录状态，保留。"
             case "Flutter SDK": path = "fvm/versions"; reason = "工程可能绑定特定版本，保留。"
             case "AI 工作树": path = ".codex/worktrees"; reason = "可能含未提交源码，保留。"
@@ -242,14 +255,15 @@ extension DiskCleanup {
             notes.append(Note(parts[0], home.appendingPathComponent(path).resolvingSymlinksInPath(), parts[1], reason))
         }
         if hasGradle {
-            let redirected = gradle.path != home.path + "/.gradle/caches"
             let excluded = protected(".gradle/caches/build-cache-1", by: rules)
             for name in (try? FileManager.default.contentsOfDirectory(atPath: gradle.path))?.sorted().prefix(40) ?? [] {
                 guard name.range(of: #"^[0-9a-z.-]+\z"#, options: .regularExpression) != nil else { continue }
                 let url = gradle.appendingPathComponent(name)
-                let reason = name == "build-cache-1" ? (redirected ? "路径已重定向，只读。重建需重新编译。" : "仅核对 Mole 列出的闲置哈希文件。")
+                let reason = name == "build-cache-1" ? "仅可选已核验的资源压缩缓存，保留符号、锁和未知任务。"
                     : name.hasPrefix("modules") ? "含下载依赖，移除可能导致离线构建失败。" : "含共享索引或编译缓存，可能仍在使用。"
-                try measure(url, "Gradle · " + name, (excluded ? "Mole 保护名单 · " : "") + reason)
+                let version = name.range(of: #"^[0-9]+(\.[0-9]+){1,2}\z"#, options: .regularExpression) != nil
+                try measure(url, "Gradle · " + name, (excluded ? "Mole 保护名单 · " : "") + reason,
+                            version: version ? name : nil)
             }
         }
 
@@ -308,15 +322,15 @@ extension DiskCleanup {
                                   !Task.isCancelled, .now < deadline else { limited = true; break }
                             guard let item = engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
                                                               cutoff: Int.max, rules: [], volume: volume) else { continue }
-                            let cutoff = Int(now.timeIntervalSince1970) - Self.minimumAge
+                            let cutoff = Int(now.timeIntervalSince1970) - (kind.standalone ? Self.cacheQuietPeriod : Self.minimumAge)
                             if let verified = engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
                                                                cutoff: cutoff, rules: rules, volume: volume, manual: true) {
                                 candidates.append(verified)
-                            } else if engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
-                                                       cutoff: cutoff, rules: [], volume: volume) == nil {
-                                notes.append(Note(item, "近 30 天有活动 · " + kind.effect))
+                            } else if item.changed >= cutoff {
+                                notes.append(Note(item, (kind.standalone ? "近 24 小时有变动 · " : "近 30 天有活动 · ") + kind.effect))
                             } else {
-                                notes.append(Note(item, "Mole 保护名单 · 未验证为可重建缓存。"))
+                                let prefix = engine.protected(item.relativePath, by: rules) ? "Mole 保护名单 · " : ""
+                                notes.append(Note(item, prefix + "近期有活动或无法验证为可重建缓存。"))
                             }
                         }
                     }
@@ -338,7 +352,7 @@ extension DiskCleanup {
                               "未通过单文件检查，不整项清理。"))
         }
         if mole.entries.count > 80 { limited = true }
-        // Keep rebuildable artifacts visible even on protected machines.
+        // Show storage hints separately from selectable files.
         notes.sort { lhs, rhs in
             func priority(_ note: Note) -> Int {
                 if note.title == Kind.flutter.rawValue || note.title == "Gradle 缓存" { return 0 }

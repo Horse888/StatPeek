@@ -27,12 +27,6 @@ struct ZYAppsFooter: View {
             : Color(red: 0.41, green: 0.43, blue: 0.48)
     }
 
-    #if ZY_APPS_FOOTER_COMPARISON
-    @State private var showOriginal = true
-    #else
-    private var showOriginal: Bool { contrast == .increased }
-    #endif
-
     private static let website = URL(string: "https://zyapps.cc/")!
 
     var body: some View {
@@ -73,8 +67,6 @@ struct ZYAppsFooter: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: 112, maxHeight: 29)
-                .saturation(showOriginal ? 1 : 0.72)
-                .opacity(showOriginal ? 1 : 0.78)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -84,22 +76,6 @@ struct ZYAppsFooter: View {
     }
 
     private func details(alignment: HorizontalAlignment) -> some View {
-        #if ZY_APPS_FOOTER_COMPARISON
-        Button { showOriginal.toggle() } label: {
-            metadataLabel(alignment: alignment)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("settings.footer.compare")
-        .accessibilityValue(Text(verbatim: showOriginal ? "原色" : "柔和"))
-        #else
-        metadataLabel(alignment: alignment)
-            .accessibilityElement(children: .combine)
-        #endif
-    }
-
-    private func metadataLabel(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 1) {
             if !Self.name.isEmpty {
                 Text(verbatim: Self.name)
@@ -112,5 +88,6 @@ struct ZYAppsFooter: View {
                     .foregroundStyle(versionColor)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }

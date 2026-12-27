@@ -131,8 +131,8 @@ final class DashboardTests: XCTestCase {
     @MainActor
     func testMoleFromEmptyCardShowsNewPlanAndRequiresConfirmation() async throws {
         let home = try isolatedCleanupHome()
-        let root = home.appendingPathComponent(DiskCleanup.Kind.gradle.directory)
-        let file = root.appendingPathComponent(String(repeating: "f", count: 32))
+        let root = home.appendingPathComponent(DiskCleanup.Kind.metadata.directory)
+        let file = root.appendingPathComponent(String(repeating: "f", count: 32) + ".json")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         try Data(repeating: 42, count: 16384).write(to: file)

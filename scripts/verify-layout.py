@@ -27,7 +27,7 @@ def main():
     build = next(item['buildSettings'] for item in settings if item['target'] == 'StatPeek')
     runner = Path(build['TARGET_BUILD_DIR']) / 'StatPeekLayoutVerification'
     runner.parent.mkdir(parents=True, exist_ok=True)
-    sources = ['CacheCare', 'CleanupReview', 'MolePreview', 'DiskCleanup', 'TieredCleanup', 'ZYAppsFooter', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
+    sources = ['CacheCare', 'CleanupReview', 'MolePreview', 'DiskCleanup', 'TieredCleanup', 'GradleCache', 'ZYAppsFooter', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
                'StatusStripLayout', 'StatusStripText', 'StatusStripView', 'SystemSampler', 'LoginItemController', 'DashboardPresentationController',
                'DiskHistory', 'DiskHistoryStore', 'DiskHistoryViewController']
     fixture = ('verify-status-strip.swift' if args.status_strip else
@@ -71,7 +71,7 @@ def main():
                     process.wait()
         result = json.loads((output / 'result.json').read_text())
         if args.mole:
-            assert len(seen) == (6 if result['reviewedException'] else 4) and result['confirmed'] is False
+            assert len(seen) == (6 if result['reviewedException'] else 4) + int(result['reviewedExternal']) and result['confirmed'] is False
             print(f"Mole scan completed in {result['seconds']:.1f}s without confirmation: {output}")
             return
         if args.status_strip:

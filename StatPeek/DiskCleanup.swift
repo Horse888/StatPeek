@@ -22,6 +22,7 @@ struct DiskCleanup: Sendable {
         case dex = "Android 编译中间文件"
 
         var project: Bool { [.flutter, .python, .ruff, .dex].contains(self) }
+        var standalone: Bool { [.flutter, .python, .ruff].contains(self) }
         var needsReview: Bool { [.dex, .gradle, .npm, .tnpm, .simulator].contains(self) }
 
         var requiresMole: Bool {
@@ -88,14 +89,17 @@ struct DiskCleanup: Sendable {
         let base: URL
         let volume: Volume
         let matchedRules: [String]
+        let gradle: GradleEntry?
+        var title: String { gradle.map { "Gradle · " + $0.version + " 资源压缩" } ?? kind.rawValue }
+        var effect: String { gradle.map { $0.task + " · 下次构建需重新压缩资源。" } ?? kind.effect }
         var needsException: Bool { !matchedRules.isEmpty }
         var path: String { base.path + "/" + relativePath }
         fileprivate let directoryID: ino_t
         fileprivate let device: dev_t
-        fileprivate let inode: ino_t
+        let inode: ino_t
         fileprivate let size: off_t
-        fileprivate let changed: Int
-        fileprivate let nanos: Int
+        let changed: Int
+        let nanos: Int
         var relativePath: String { parent + "/" + name }
     }
 
@@ -143,6 +147,7 @@ struct DiskCleanup: Sendable {
     }
 
     static let minimumAge = 30 * 86400
+    static let cacheQuietPeriod = 86400
     let home: URL
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home }
 
@@ -203,19 +208,22 @@ struct DiskCleanup: Sendable {
     }
 
     func candidate(_ kind: Kind, parent: String, name: String, fd: Int32, directory: stat,
-                           cutoff: Int, rules: [String], volume: Volume, manual: Bool = false) -> Item? {
+                           cutoff: Int, rules: [String], volume: Volume, manual: Bool = false, gradle: GradleEntry? = nil) -> Item? {
         var s = stat()
         guard kind.matches(name), fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0,
               s.st_mode & S_IFMT == S_IFREG, s.st_uid == getuid(), s.st_dev == directory.st_dev,
               s.st_nlink == 1, s.st_flags == 0, s.st_blocks > 0, s.st_size > 0,
-              max(s.st_atimespec.tv_sec, s.st_mtimespec.tv_sec, s.st_ctimespec.tv_sec) < cutoff else { return nil }
-        let matches = matchingRules(parent + "/" + name, by: rules)
-        if !matches.isEmpty {
+              max(s.st_mtimespec.tv_sec, s.st_ctimespec.tv_sec) < cutoff,
+              (kind == .gradle || kind.standalone || s.st_atimespec.tv_sec < cutoff) else { return nil }
+        let matches = gradle?.rules ?? matchingRules(parent + "/" + name, by: rules)
+        if kind == .gradle {
+            guard manual, let gradle, gradle.store.base == home, parent == GradleStore.folder else { return nil }
+        } else if !matches.isEmpty || (kind.standalone && cutoff != Int.max) {
             guard manual, volume.local, volume.id != nil,
                   verifiedCache(kind, parent: parent, name: name, fd: fd, info: s) else { return nil }
         }
         return Item(kind: kind, parent: parent, name: name, bytes: s.st_blocks * 512, base: home, volume: volume,
-                    matchedRules: matches, directoryID: directory.st_ino, device: s.st_dev, inode: s.st_ino, size: s.st_size,
+                    matchedRules: matches, gradle: gradle, directoryID: directory.st_ino, device: s.st_dev, inode: s.st_ino, size: s.st_size,
                     changed: s.st_ctimespec.tv_sec, nanos: s.st_ctimespec.tv_nsec)
     }
 
@@ -228,6 +236,12 @@ struct DiskCleanup: Sendable {
             var info = stat()
             guard lstat(item.base.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadUnknown) }
             roots[item.base.path] = info.st_ino
+        }
+        for item in items {
+            if let store = item.gradle?.store {
+                let lock = store.base.path + "/" + GradleStore.folder + "/" + GradleStore.lock
+                roots[lock] = store.lockID
+            }
         }
         var base = stat()
         guard lstat(home.path, &base) == 0 else { throw CocoaError(.fileReadUnknown) }
@@ -256,6 +270,7 @@ struct DiskCleanup: Sendable {
         }
         guard busy.contains(base.st_ino) else { throw CocoaError(.fileReadUnknown) }
         for item in items {
+            if let store = item.gradle?.store, busy.contains(store.lockID) { busy.insert(item.inode) }
             if let root = roots[item.base.path], busy.contains(root) { busy.insert(item.inode) }
         }
         return busy
@@ -278,7 +293,7 @@ struct DiskCleanup: Sendable {
         let targets = Set(mole?.entries.map(\.relative) ?? [])
         var seen = Set<ino_t>()
         let volume = Volume(home)
-        for kind in Kind.allCases where !kind.project {
+        for kind in Kind.allCases where !kind.project && kind != .gradle {
             if items.count == limit { break }
             try Task.checkCancellation()
             let root = kind.directory
@@ -289,7 +304,7 @@ struct DiskCleanup: Sendable {
             }
             if protected(root, by: rules) {
                 excluded.insert(kind)
-                guard mole != nil && (kind == .go || kind == .gradle) else { continue }
+                guard mole != nil && kind == .go else { continue }
             }
             do {
                 // Go uses fixed hexadecimal shards. Never follow arbitrary subdirectories.
@@ -328,6 +343,7 @@ struct DiskCleanup: Sendable {
         var notes = [Note]()
         var limited = items.count == limit
         if let mole {
+            try inspectGradle(now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
             try inspectStorage(mole, now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
         }
         var idle = [Item]()
@@ -336,7 +352,7 @@ struct DiskCleanup: Sendable {
             do {
                 let busy = try busyInodes(batch)
                 for item in batch {
-                    if busy.contains(item.inode) { notes.append(Note(item, "文件正在使用")) }
+                    if busy.contains(item.inode) { notes.append(Note(item, item.gradle != nil ? "归档或构建缓存锁正在使用。" : item.kind.project ? "项目目录或缓存文件正在使用。" : "文件正在使用。")) }
                     else { idle.append(item) }
                 }
             } catch {
@@ -349,6 +365,7 @@ struct DiskCleanup: Sendable {
                 notes.append(Note(kind.rawValue, url, unavailable.contains(kind) ? "未测得" : "已保护", kind.effect))
             }
         }
+        idle.sort { $0.bytes > $1.bytes }
         return Plan(items: idle.filter { !unavailable.contains($0.kind) }, unavailable: unavailable,
                     protected: excluded, limited: limited, mole: mole, notes: notes)
     }
@@ -356,7 +373,7 @@ struct DiskCleanup: Sendable {
     func apply(_ plan: Plan, now: Date = Date(),
                remove: (Int32, String, Int32) -> Int32 = { unlinkat($0, $1, $2) }) -> SpaceCleanup.DiskOutcome {
         guard !plan.expired, !plan.items.isEmpty, Set(plan.items.map(\.device)).count == 1 else { return .failed }
-        guard plan.exceptionsConfirmed || !plan.items.contains(where: \.needsException) else { return .failed }
+        guard plan.exceptionsConfirmed || !plan.items.contains(where: { $0.needsException || $0.gradle != nil }) else { return .failed }
         var removed = 0
         for batch in batches(plan.items) {
             guard !Task.isCancelled, !plan.expired else { break }
@@ -368,6 +385,9 @@ struct DiskCleanup: Sendable {
                 let engine = DiskCleanup(home: item.base)
                 if item.kind.project {
                     guard allowed.contains(item.path), engine.projectFileValid(item.kind, parent: item.parent, name: item.name) else { continue }
+                } else if let entry = item.gradle {
+                    guard GradleStore(home: home) == entry.store,
+                          gradleRules(entry.store, name: item.name, rules: rules) == entry.rules else { continue }
                 } else if item.base != home { continue }
                 guard Volume(item.base) == item.volume else { continue }
                 try? engine.withDirectory(item.parent) { fd, directory in
@@ -380,14 +400,22 @@ struct DiskCleanup: Sendable {
                         guard proc_listpidspath(UInt32(PROC_ALL_PIDS), 0, path, 0, &pid,
                                                Int32(MemoryLayout<pid_t>.size)) == 0 else { return }
                     }
-                    guard engine.candidate(item.kind, parent: item.parent, name: item.name, fd: fd, directory: directory,
-                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules, volume: item.volume,
-                                    manual: plan.exceptionsConfirmed && item.needsException) == item else { return }
-                    var current = stat()
-                    guard fstatat(fd, item.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
-                          current.st_dev == item.device, current.st_ino == item.inode,
-                          current.st_ctimespec.tv_sec == item.changed, current.st_ctimespec.tv_nsec == item.nanos else { return }
-                    if remove(fd, item.name, flags) == 0 { removed += 1 }
+                    let age = item.gradle != nil || item.kind.standalone ? Self.cacheQuietPeriod : Self.minimumAge
+                    func unchanged() -> Bool {
+                        engine.candidate(item.kind, parent: item.parent, name: item.name, fd: fd, directory: directory,
+                                         cutoff: Int(now.timeIntervalSince1970) - age, rules: rules, volume: item.volume,
+                                         manual: plan.mole != nil, gradle: item.gradle) == item
+                    }
+                    guard unchanged() else { return }
+                    func finish() {
+                        guard !plan.expired, !Task.isCancelled, unchanged() else { return }
+                        if remove(fd, item.name, flags) == 0 { removed += 1 }
+                    }
+                    if let entry = item.gradle {
+                        guard GradleArchive.check(directory: fd, name: item.name) == .assets(entry.task, entry.version),
+                              GradleStore(home: home) == entry.store, (try? protections()) == rules else { return }
+                        entry.store.whileIdle(directory: fd, finish)
+                    } else { finish() }
                 }
             }
         }

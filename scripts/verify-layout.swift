@@ -125,9 +125,25 @@ struct LayoutVerification {
             precondition(selector.sendAction(selector.action, to: selector.target))
             precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             try capture(4, "external", child)
+            var reviewedExternal = false
+            if let check = descendants(child.contentView!).compactMap({ $0 as? NSButton }).first(where: {
+                $0.accessibilityIdentifier() == "cleanup-item" && $0.accessibilityHelp()?.contains("仅本次") == true
+            }) {
+                precondition(check.state == .off)
+                check.state = .on
+                precondition(check.sendAction(check.action, to: check.target))
+                let verify = button(child.contentView!, "confirm-cleanup")
+                precondition(verify.isEnabled && verify.sendAction(verify.action, to: verify.target))
+                precondition(button(child.contentView!, "confirm-cleanup").title == "放行并清理")
+                try capture(7, "external-review", child)
+                let back = button(child.contentView!, "rescan-cleanup")
+                precondition(back.sendAction(back.action, to: back.target))
+                reviewedExternal = true
+            }
             let internalDrive = descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-volumes" } as! NSSegmentedControl
             internalDrive.selectedSegment = 0
             precondition(internalDrive.sendAction(internalDrive.action, to: internalDrive.target))
+            precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             var checkedException = false
             if let check = descendants(child.contentView!).compactMap({ $0 as? NSButton }).first(where: {
                 $0.accessibilityIdentifier() == "cleanup-item" && $0.accessibilityHelp()?.contains("仅本次") == true
@@ -144,7 +160,7 @@ struct LayoutVerification {
                 precondition(cancel.sendAction(cancel.action, to: cancel.target))
                 checkedException = true
             }
-            let report: [String: Any] = ["seconds": elapsed, "confirmed": false, "reviewedException": checkedException]
+            let report: [String: Any] = ["seconds": elapsed, "confirmed": false, "reviewedException": checkedException, "reviewedExternal": reviewedExternal]
             try JSONSerialization.data(withJSONObject: report).write(to: output.appendingPathComponent("result.json"))
             return
         }

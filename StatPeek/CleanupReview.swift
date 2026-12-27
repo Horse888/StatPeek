@@ -134,15 +134,15 @@ final class CleanupReview: NSViewController {
         let total = exceptions.reduce(Int64.zero) { $0 + $1.element.bytes }
         let heading = "保护名单内 · 可重建  \(exceptions.count) 项 · \(DiskFormatter.format(bytes: total))B"
         for (index, item) in exceptions {
-            rows.append(Row(group: heading, title: item.kind.rawValue, path: item.path,
+            rows.append(Row(group: heading, title: item.title, path: item.path,
                             amount: DiskFormatter.format(bytes: item.bytes) + "B",
-                            effect: item.kind.effect, index: index))
+                            effect: item.effect, index: index))
         }
         for review in [false, true] {
             for (index, item) in visible where !item.needsException && item.kind.needsReview == review {
-                rows.append(Row(group: review ? "需复核" : "可重建", title: item.kind.rawValue,
+                rows.append(Row(group: review ? "需复核" : "可重建", title: item.title,
                                 path: item.path, amount: DiskFormatter.format(bytes: item.bytes) + "B",
-                                effect: item.kind.effect, index: index))
+                                effect: item.effect, index: index))
             }
         }
         guard !confirming else { return rows }
@@ -253,7 +253,7 @@ final class CleanupReview: NSViewController {
         if all.isEmpty {
             let message = failure ?? (scanning ? "正在只读检查缓存与项目占用。关闭详情即可停止，不会删除文件。" :
                 plan == nil ? "无法读取保护名单，已暂停清理。请检查 ~/.config/mole/whitelist。" :
-                "本轮没有此磁盘的候选文件。深度扫描仅检查已配置位置，近 30 天有活动的文件会保留。")
+                "本轮没有此磁盘的候选文件。深度扫描仅检查已配置位置，近期变动、占用中或无法核实的文件会保留。")
             let field = NSTextField(wrappingLabelWithString: message)
             field.frame = .init(x: 22, y: 78, width: 340, height: 110)
             field.alignment = .center
@@ -269,12 +269,12 @@ final class CleanupReview: NSViewController {
         let readOnly = plan?.mole != nil && !all.isEmpty && all.allSatisfy { $0.index == nil }
         let hint = hasExceptions && confirming ? "将永久删除勾选文件，仅本次放行，Mole 保护名单保持不变。" :
             hasExceptions ? (plan?.partial == true ? "仅展示部分结果。勾选并确认后仅本次放行，不修改保护名单。" :
-                "仅列出可重建且闲置超过 30 天的保护项。确认仅对本次有效。") :
+                "独立缓存需 24 小时无变动且未占用。确认仅对本次有效。") :
             confirming ? "将永久删除上列已选文件。占用、变化或受保护的文件会跳过。" :
             scanning || failure != nil ? "尚未生成清单，不会执行清理。" :
             plan?.partial == true ? "仅展示已核验的部分结果。未查明的文件不会清理。" :
             readOnly ? "此盘仅有受保护或未通过核验的项目。目录与子项占用不累加。" :
-            "仅可勾选闲置超过 30 天的文件。切换磁盘会清空选择。"
+            "切换磁盘会清空选择。占用中或已变化的文件会跳过。"
         label(hint, .init(x: 18, y: 56, width: 398, height: 20), 11, .regular, .secondaryLabelColor)
         button(confirming ? "返回修改" : "快速检查", confirming ? "chevron.backward" : "arrow.clockwise",
                "rescan-cleanup", #selector(rescanFiles), 14, 14, 111).isEnabled = !scanning

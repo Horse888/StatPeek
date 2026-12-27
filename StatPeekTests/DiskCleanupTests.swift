@@ -1,3 +1,4 @@
+import zlib
 import Foundation
 import XCTest
 
@@ -108,12 +109,12 @@ final class DiskCleanupTests: XCTestCase {
     func testMoleBoundedMergeAndConfirmation() throws {
         try fixture { engine, root in
             let local = try log(root, 3)
-            let folder = engine.home.appendingPathComponent(DiskCleanup.Kind.gradle.directory)
+            let folder = engine.home.appendingPathComponent(DiskCleanup.Kind.metadata.directory)
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            let allowed = folder.appendingPathComponent(String(repeating: "a", count: 32))
-            let omitted = folder.appendingPathComponent(String(repeating: "b", count: 32))
+            let allowed = folder.appendingPathComponent(String(repeating: "a", count: 32) + ".json")
+            let omitted = folder.appendingPathComponent(String(repeating: "b", count: 32) + ".json")
             let other = folder.appendingPathComponent("cache.db")
-            let link = folder.appendingPathComponent(String(repeating: "c", count: 32))
+            let link = folder.appendingPathComponent(String(repeating: "c", count: 32) + ".json")
             for file in [allowed, omitted, other] { try Data(repeating: 42, count: 8192).write(to: file) }
             try fm.createSymbolicLink(at: link, withDestinationURL: omitted)
             let paths = [allowed.path, allowed.path, local.path, other.path, link.path, "/tmp/file",
@@ -128,12 +129,12 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertEqual(plan.mole?.hints, ["Gradle 缓存   22.97GB"])
             let rules = engine.home.appendingPathComponent(".config/mole/whitelist")
             try fm.createDirectory(at: rules.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("~/.gradle/caches/*\n".utf8).write(to: rules)
+            try Data("~/Library/Caches/pnpm/*\n".utf8).write(to: rules)
             var actions = [String]()
             let result = engine.apply(plan, now: future) { _, name, _ in actions.append(name); return 0 }
             XCTAssertEqual(result, .skipped(1))
             XCTAssertEqual(actions, [local.lastPathComponent])
-            XCTAssertTrue(try engine.scan(now: future, mole: mole).protected.contains(.gradle))
+            XCTAssertTrue(try engine.scan(now: future, mole: mole).protected.contains(.metadata))
             for file in [allowed, omitted, other, local] { XCTAssertTrue(fm.fileExists(atPath: file.path)) }
         }
     }
@@ -185,7 +186,7 @@ final class DiskCleanupTests: XCTestCase {
         }
     }
 
-    func testProjectTiersRequireIgnoredFilesWithCleanSourceAndRevalidate() throws {
+    func testProjectTiersCheckCacheIndependentlyOfUnrelatedEdits() throws {
         try fixture { engine, _ in
             let base = engine.home.appendingPathComponent("Projects/Test")
             func write(_ path: String) throws {
@@ -225,6 +226,19 @@ final class DiskCleanupTests: XCTestCase {
                          "build/app/outputs/apk/release/app-release.apk", ".ruff_cache/0.17.8/356"] {
                 try write(file)
             }
+            let kernel = base.appendingPathComponent("build/test_cache/build/" + flutter)
+            try fm.createDirectory(at: base.appendingPathComponent("test"), withIntermediateDirectories: true)
+            try (Data([0x90, 0xab, 0xcd, 0xef]) + Data(repeating: 2, count: 8192)).write(to: kernel)
+            try write(".ruff_cache/CACHEDIR.TAG")
+            try Data((base.path + "/src").utf8).write(to: base.appendingPathComponent(".ruff_cache/0.17.8/356"))
+            var source = stat()
+            XCTAssertEqual(lstat(base.path + "/src/module.py", &source), 0)
+            var python = Data([167, 13, 13, 10, 0, 0, 0, 0])
+            for word in [UInt32(source.st_mtimespec.tv_sec), UInt32(source.st_size)] {
+                withUnsafeBytes(of: word.littleEndian) { python.append(contentsOf: $0) }
+            }
+            python.append(0xe3)
+            try python.write(to: base.appendingPathComponent("src/__pycache__/" + pyc))
             let mole = try mockMole(engine.home, [])
             XCTAssertTrue(try engine.scan(now: future).items.isEmpty)
             XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
@@ -241,26 +255,57 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertEqual(names, [pyc])
             try Data("~/Projects\n".utf8).write(to: config.appendingPathComponent("whitelist"))
             XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(4))
-            let locked = try engine.scan(now: future, mole: mole)
-            XCTAssertTrue(locked.items.isEmpty)
-            XCTAssertTrue(locked.notes.contains { $0.path.hasSuffix(pyc) && $0.reason.contains("保护名单") })
-            let kernel = base.appendingPathComponent("build/test_cache/build/" + flutter)
-            try fm.createDirectory(at: base.appendingPathComponent("test"), withIntermediateDirectories: true)
-            try (Data([0x90, 0xab, 0xcd, 0xef]) + Data(repeating: 2, count: 8192)).write(to: kernel)
             let prepared = try engine.scan(now: future, mole: mole)
-            XCTAssertEqual(prepared.items.map(\.name), [flutter])
+            XCTAssertEqual(Set(prepared.items.map(\.name)), [flutter, pyc, "356"])
             XCTAssertTrue(prepared.items.allSatisfy(\.needsException))
-            let chosen = try XCTUnwrap(prepared.confirmedSelection([0]))
+            let chosen = try XCTUnwrap(prepared.confirmedSelection([try XCTUnwrap(prepared.items.firstIndex { $0.name == flutter })]))
             var wouldRemove = [String]()
             XCTAssertEqual(engine.apply(chosen, now: future) { _, name, _ in wouldRemove.append(name); return 0 }, .completed)
             XCTAssertEqual(wouldRemove, [flutter])
             try Data("changed".utf8).write(to: base.appendingPathComponent("src/module.py"))
+            XCTAssertEqual(engine.apply(chosen, now: future) { _, name, _ in wouldRemove.append(name); return 0 }, .completed)
+            XCTAssertEqual(wouldRemove, [flutter, flutter])
+            try git(["add", "-f", "build/test_cache/build/" + flutter])
             XCTAssertEqual(engine.apply(chosen, now: future, remove: unexpectedRemoval), .skipped(1))
             try Data().write(to: config.appendingPathComponent("whitelist"))
-            try Data("changed".utf8).write(to: base.appendingPathComponent("src/module.py"))
-            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(4))
+            let changed = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(changed.items.map(\.name), ["356"])
+            XCTAssertEqual(engine.apply(subset, now: future, remove: unexpectedRemoval), .skipped(1))
             XCTAssertTrue(fm.fileExists(atPath: base.appendingPathComponent("src/__pycache__/" + pyc).path))
         }
+    }
+
+    private func archive(_ file: URL, task: String = "compressDemoDebugAssets", output: String = "image.png.jar",
+                         key: String? = nil) throws {
+        let stream = try XCTUnwrap(gzopen(file.path, "wb"))
+        defer { gzclose(stream) }
+        func write(_ data: Data) {
+            XCTAssertEqual(data.withUnsafeBytes { gzwrite(stream, $0.baseAddress, UInt32(data.count)) }, Int32(data.count))
+        }
+        func record(_ name: String, _ data: Data) {
+            var header = Data(count: 512)
+            func field(_ start: Int, _ text: String) {
+                header.replaceSubrange(start..<(start + text.utf8.count), with: text.utf8)
+            }
+            field(0, name)
+            field(124, String(format: "%011o", data.count))
+            field(148, "        ")
+            field(156, "0")
+            field(257, "ustar")
+            field(148, String(format: "%06o\0 ", header.reduce(0) { $0 + Int($1) }))
+            write(header)
+            write(data)
+            write(Data(count: (512 - data.count % 512) % 512))
+        }
+        let attributes = """
+        buildCacheKey=\(key ?? file.lastPathComponent)
+        gradleVersion=9.5.0
+        identity=\\:app\\:\(task)
+        type=org.gradle.api.internal.tasks.execution.TaskExecution
+        """
+        record("METADATA", Data(attributes.utf8))
+        record("tree-outputDir/assets/" + output, Data(repeating: 3, count: 256))
+        write(Data(count: 1024))
     }
 
     func testExceptionNeedsExplicitSubsetUnchangedRulesAndIdleFile() throws {
@@ -272,10 +317,14 @@ final class DiskCleanupTests: XCTestCase {
             let original = Data("~/.gradle/caches/*\n".utf8)
             try original.write(to: rules)
             let files = ["a","b","c"].map { folder.appendingPathComponent(String(repeating: $0, count: 32)) }
-            let gzip = Data([31,139,8]) + Data(repeating: 0, count: 8192)
-            for url in files.prefix(2) { try gzip.write(to: url) }
-            try Data(repeating: 3, count: 8192).write(to: files[2])
-            let mole = try mockMole(engine.home, [folder.path])
+            let lock = folder.appendingPathComponent("build-cache-1.lock")
+            try Data([1]).write(to: lock)
+            for url in files.prefix(2) { try archive(url) }
+            try archive(files[2], output: "cert.pem.jar")
+            try archive(folder.appendingPathComponent(String(repeating: "d", count: 32)), task: "extractDebugNativeSymbolTables")
+            try archive(folder.appendingPathComponent(String(repeating: "e", count: 32)), key: files[0].lastPathComponent)
+            try Data([31, 139, 8] + [UInt8](repeating: 0, count: 128)).write(to: folder.appendingPathComponent(String(repeating: "f", count: 32)))
+            let mole = try mockMole(engine.home, [])
             XCTAssertTrue(try engine.scan(now: future).items.isEmpty)
             XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
             let plan = try engine.scan(now: future, mole: mole)
@@ -298,7 +347,15 @@ final class DiskCleanupTests: XCTestCase {
             try Data().write(to: rules)
             XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
             try original.write(to: rules)
-            try gzip.write(to: files[0], options: .atomic)
+            let busy = try FileHandle(forReadingFrom: lock)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try busy.close()
+            try Data([1]).write(to: lock, options: .atomic)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            let rescanned = try engine.scan(now: future, mole: mole)
+            let again = try XCTUnwrap(rescanned.confirmedSelection([try XCTUnwrap(rescanned.items.firstIndex { $0.name == files[0].lastPathComponent })]))
+            try archive(files[0], output: "signing.jks.jar")
+            XCTAssertEqual(engine.apply(again, now: future, remove: unexpectedRemoval), .skipped(1))
             XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
             for file in files { XCTAssertTrue(fm.fileExists(atPath: file.path)) }
         }
