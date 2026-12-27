@@ -40,9 +40,11 @@ final class DiskCleanupTests: XCTestCase {
             let plan = try engine.scan(now: future)
             XCTAssertEqual(plan.items.map(\.name), [eligible.lastPathComponent])
             XCTAssertEqual(plan.amount, "16.4KB")
-            XCTAssertEqual(engine.apply(plan, now: future), .completed)
-            XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path).count, 5)
-            XCTAssertFalse(fm.fileExists(atPath: eligible.path))
+            var approved = [String]()
+            XCTAssertEqual(engine.apply(plan, now: future) { _, name, _ in approved.append(name); return 0 }, .completed)
+            XCTAssertEqual(approved, [eligible.lastPathComponent])
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path).count, 6)
+            XCTAssertTrue(fm.fileExists(atPath: eligible.path))
         }
     }
 
@@ -57,7 +59,7 @@ final class DiskCleanupTests: XCTestCase {
             let handle = try FileHandle(forReadingFrom: busy)
             defer { try? handle.close() }
             let fresh = try log(root, 4)
-            XCTAssertEqual(engine.apply(plan, now: future), .skipped(3))
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(3))
             XCTAssertEqual(try Data(contentsOf: replaced), Data([2, 3]))
             XCTAssertTrue(fm.fileExists(atPath: fresh.path))
         }
@@ -70,18 +72,18 @@ final class DiskCleanupTests: XCTestCase {
             let rules = engine.home.appendingPathComponent(".config/mole/whitelist")
             try fm.createDirectory(at: rules.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("~/.npm/_logs/*debug-1.log\n".utf8).write(to: rules)
-            XCTAssertEqual(engine.apply(plan, now: future), .skipped(1))
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(1))
             try Data((engine.home.path + "/.npm\n").utf8).write(to: rules)
             XCTAssertTrue(try engine.scan(now: future).protected.contains(.npm))
             try Data([0xff]).write(to: rules)
             XCTAssertThrowsError(try engine.scan(now: future))
-            XCTAssertEqual(engine.apply(plan, now: future), .failed)
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
             try fm.removeItem(at: rules)
             let moved = engine.home.appendingPathComponent("moved")
             try fm.moveItem(at: root, to: moved)
             try fm.createSymbolicLink(at: root, withDestinationURL: moved)
             XCTAssertTrue(try engine.scan(now: future).unavailable.contains(.npm))
-            XCTAssertEqual(engine.apply(plan, now: future), .skipped(1))
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(1))
             XCTAssertTrue(fm.fileExists(atPath: file.path))
         }
     }
@@ -93,8 +95,93 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertEqual(plan.items.count, 1)
             let stale = DiskCleanup.Plan(items: plan.items, unavailable: [], protected: [],
                                          checked: .now.advanced(by: .seconds(-301)))
-            XCTAssertEqual(engine.apply(stale, now: future), .failed)
+            XCTAssertEqual(engine.apply(stale, now: future, remove: unexpectedRemoval), .failed)
             XCTAssertTrue(fm.fileExists(atPath: file.path))
+        }
+    }
+
+    private func unexpectedRemoval(_ fd: Int32, _ name: String, _ flags: Int32) -> Int32 {
+        XCTFail("Unexpected file operation on \(name)")
+        return -1
+    }
+
+    func testMoleBoundedMergeAndConfirmation() throws {
+        try fixture { engine, root in
+            let local = try log(root, 3)
+            let folder = engine.home.appendingPathComponent(DiskCleanup.Kind.gradle.directory)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let allowed = folder.appendingPathComponent(String(repeating: "a", count: 32))
+            let omitted = folder.appendingPathComponent(String(repeating: "b", count: 32))
+            let other = folder.appendingPathComponent("cache.db")
+            let link = folder.appendingPathComponent(String(repeating: "c", count: 32))
+            for file in [allowed, omitted, other] { try Data(repeating: 42, count: 8192).write(to: file) }
+            try fm.createSymbolicLink(at: link, withDestinationURL: omitted)
+            let paths = [allowed.path, allowed.path, local.path, other.path, link.path, "/tmp/file",
+                         engine.home.path + "/../\(omitted.lastPathComponent)", engine.home.path + "/Documents/report"]
+            let mole = try mockMole(engine.home, paths)
+            XCTAssertEqual(mole.entries.count, 5)
+            XCTAssertEqual(try engine.scan(now: future).items.count, 1)
+            XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
+            let plan = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(plan.items.map(\.name), [local.lastPathComponent, allowed.lastPathComponent])
+            XCTAssertEqual(plan.bytes, 24576)
+            XCTAssertEqual(plan.mole?.hints, ["Gradle 缓存   22.97GB"])
+            let rules = engine.home.appendingPathComponent(".config/mole/whitelist")
+            try fm.createDirectory(at: rules.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("~/.gradle/caches/*\n".utf8).write(to: rules)
+            var actions = [String]()
+            let result = engine.apply(plan, now: future) { _, name, _ in actions.append(name); return 0 }
+            XCTAssertEqual(result, .skipped(1))
+            XCTAssertEqual(actions, [local.lastPathComponent])
+            XCTAssertTrue(try engine.scan(now: future, mole: mole).protected.contains(.gradle))
+            for file in [allowed, omitted, other, local] { XCTAssertTrue(fm.fileExists(atPath: file.path)) }
+        }
+    }
+
+    func testMoleDirectoryHintIsNotRecursive() throws {
+        try fixture { engine, _ in
+            let root = engine.home.appendingPathComponent(DiskCleanup.Kind.tnpm.directory)
+            let child = root.appendingPathComponent("subfolder")
+            try fm.createDirectory(at: child, withIntermediateDirectories: true)
+            let eligible = try log(root, 1)
+            _ = try log(child, 2)
+            let mole = try mockMole(engine.home, [root.path, eligible.path])
+            let plan = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(plan.items.map(\.name), [eligible.lastPathComponent])
+            try Data([0]).write(to: eligible)
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(1))
+        }
+    }
+
+    func testMalformedAndFailedMolePreviewsAreNotZero() throws {
+        let home = try isolatedCleanupHome()
+        XCTAssertThrowsError(try MolePreview(ledger: Data(), output: "Dry run cancelled", home: home))
+        for text in ["truncated", "bad\0row\0", "id\0-1\01\0true\0dev\0path\0"] {
+            XCTAssertThrowsError(try MolePreview(ledger: Data(text.utf8), output: "Dry run complete - no changes made", home: home))
+        }
+        let empty = try mockMole(home, [])
+        XCTAssertTrue(empty.entries.isEmpty)
+    }
+
+    func testMoleTimeoutAndCancellationStopProcessGroup() async throws {
+        for cancel in [false, true] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", "/bin/sleep 30 & wait"]
+            let task = Task.detached {
+                try MolePreview.waitForPreview(process, timeout: cancel ? 30 : 0.1)
+            }
+            if cancel {
+                for _ in 0..<100 where !process.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+                task.cancel()
+            }
+            do { try await task.value; XCTFail("Should stop") }
+            catch is CancellationError { XCTAssertTrue(cancel) }
+            catch MolePreview.Failure.timeout { XCTAssertFalse(cancel) }
+            XCTAssertFalse(process.isRunning)
+            XCTAssertGreaterThan(process.processIdentifier, 1)
+            for _ in 0..<50 where kill(-process.processIdentifier, 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(kill(-process.processIdentifier, 0), -1)
         }
     }
 
@@ -106,4 +193,12 @@ final class DiskCleanupTests: XCTestCase {
         XCTAssertTrue(DiskCleanup.Kind.go.matches(String(repeating: "b", count: 64) + "-a"))
         XCTAssertFalse(DiskCleanup.Kind.go.matches("main.go"))
     }
+}
+
+func mockMole(_ home: URL, _ paths: [String]) throws -> MolePreview {
+    let data = paths.enumerated().map { index, path in
+        ["id\(index)", "999999", "1", "true", "Developer tools", path, ""].joined(separator: "\0")
+    }.joined()
+    return try MolePreview(ledger: Data(data.utf8),
+        output: "  ⊙ Gradle caches · 22.97GB · ~/.gradle/caches\nDry run complete - no changes made", home: home)
 }

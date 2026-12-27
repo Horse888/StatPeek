@@ -9,6 +9,7 @@ final class SettingsViewController: NSViewController {
     var cacheCare: CacheCareSchedule?
     var applicationIcon: NSImage?
     var scanDisk: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().scan() }
+    var scanWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan() }
     var runCleanup: @MainActor @Sendable (DiskCleanup.Plan) async -> SpaceCleanup.Report = { plan in
         await Task.detached(priority: .utility) {
             SpaceCleanup.perform { DiskCleanup().apply(plan) }
@@ -18,6 +19,7 @@ final class SettingsViewController: NSViewController {
     private var plan: DiskCleanup.Plan?
     private var busy = false
     private var checked = false
+    private var previewFailure: String?
     private let review = NSPopover()
     var runMemoryCleanup: @MainActor @Sendable () async -> SpaceCleanup.MemoryReport = {
         await Task.detached(priority: .userInitiated) { SpaceCleanup.performMemory() }.value
@@ -84,6 +86,8 @@ final class SettingsViewController: NSViewController {
             card.cleanupButton?.tag = index
             card.cleanupButton?.target = self
             card.cleanupButton?.action = #selector(cleanup(_:))
+            card.moleButton?.target = self
+            card.moleButton?.action = #selector(showReview(_:))
             card.detailsButton?.target = self
             card.detailsButton?.action = #selector(showReview(_:))
             card.toggle.tag = index
@@ -286,6 +290,7 @@ final class SettingsViewController: NSViewController {
               let card = cards[.disk] else { return }
         plan = nil
         checked = false
+        card.moleButton?.isEnabled = false
         card.setResult("正在检查…")
         card.cleanupStatus.toolTip = nil
         card.setCleanupEnabled(false)
@@ -297,49 +302,104 @@ final class SettingsViewController: NSViewController {
             } onCancel: { scan.cancel() }
             guard let self, !Task.isCancelled else { return }
             self.inspection = nil
-            self.plan = result
-            self.checked = true
-            card.cleanupStatus.setAccessibilityHelp(nil)
-            if let result {
-                let prefix = result.partial ? "部分可查" : "待清理"
-                card.cleanupStatus.stringValue = result.partial && result.items.isEmpty ? "检查不完整" : "\(prefix) · 约 \(result.amount)"
-                card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
-            } else {
-                card.cleanupStatus.stringValue = "检查失败"
-            }
-            self.updateActions()
+            self.publish(result, card: card)
             if showDetails, self.view.window?.isVisible == true, let anchor = card.detailsButton {
                 self.showReview(anchor)
             }
         }
     }
 
-    func dashboardClosed() {
+    private func publish(_ result: DiskCleanup.Plan?, card: MetricCardView, failure: String? = nil) {
+        previewFailure = failure
+        self.plan = result
+        self.checked = true
+        card.cleanupStatus.setAccessibilityHelp(nil)
+        if let result {
+            let prefix = result.partial ? "部分可查" : "待清理"
+            card.cleanupStatus.stringValue = result.partial && result.items.isEmpty ? "检查不完整" : "\(prefix) · 约 \(result.amount)"
+            card.cleanupStatus.toolTip = "按文件占用估算 · \(result.items.count) 项"
+        } else {
+            card.cleanupStatus.stringValue = "检查失败"
+            card.cleanupStatus.toolTip = failure
+        }
+        self.updateActions()
+    }
+
+    private func startMole(_ content: CleanupReview) {
+        guard !busy, inspection == nil, review.isShown, review.contentViewController === content,
+              let card = cards[.disk] else { return }
+        content.update(plan: nil, scanning: true)
+        card.setResult("Mole 扫描中…")
+        card.cleanupStatus.toolTip = nil
+        inspection = Task { [weak self, weak content, scanWithMole] in
+            let task = Task.detached(priority: .utility, operation: scanWithMole)
+            let result = await withTaskCancellationHandler {
+                await task.result
+            } onCancel: { task.cancel() }
+            guard !Task.isCancelled, let self, let content else { return }
+            self.inspection = nil
+            guard self.review.isShown, self.review.contentViewController === content else {
+                self.publish(self.plan, card: card)
+                return
+            }
+            switch result {
+            case .success(let plan):
+                self.publish(plan, card: card)
+                content.update(plan: plan)
+            case .failure(let error):
+                let reason = (error as? MolePreview.Failure) ?? .incomplete
+                self.publish(nil, card: card, failure: reason.message)
+                content.update(plan: nil, failure: reason.message)
+            }
+        }
+        updateActions()
+    }
+
+    private func stopMole(_ content: CleanupReview) {
+        guard review.contentViewController === content, let card = cards[.disk] else { return }
         inspection?.cancel()
         inspection = nil
+        publish(plan, card: card, failure: previewFailure)
+        content.update(plan: plan, failure: previewFailure)
+    }
+
+    func dashboardClosed() {
         review.close()
+        inspection?.cancel()
+        inspection = nil
         review.contentViewController = nil
         stopSymbolMotion()
     }
 
     private func updateActions() {
-        cards[.memory]?.setCleanupEnabled(!busy)
-        cards[.disk]?.setCleanupEnabled(!busy && plan?.items.isEmpty == false)
+        cards[.memory]?.setCleanupEnabled(!busy && inspection == nil)
+        cards[.disk]?.setCleanupEnabled(!busy && inspection == nil && plan?.items.isEmpty == false)
         cards[.disk]?.detailsButton?.isEnabled = !busy && inspection == nil
+        let offerMole = plan?.items.isEmpty == true
+        cards[.disk]?.cleanupButton?.isHidden = offerMole
+        cards[.disk]?.moleButton?.isHidden = !offerMole
+        cards[.disk]?.moleButton?.isEnabled = offerMole && !busy && inspection == nil
     }
 
     @objc private func showReview(_ sender: NSButton) {
         guard !busy, inspection == nil, sender.isEnabled, let anchor = cards[.disk]?.detailsButton else { return }
         if review.isShown { review.close(); return }
-        if !checked || plan?.expired == true { inspectDisk(showDetails: true); return }
-        let content = CleanupReview(plan: plan)
+        let deep = sender === cards[.disk]?.moleButton
+        if !deep && (!checked || plan?.expired == true) { inspectDisk(showDetails: true); return }
+        let content = CleanupReview(plan: plan, failure: previewFailure)
+        content.onDeepScan = { [weak self, weak content] in
+            if let content { self?.startMole(content) }
+        }
+        content.onStop = { [weak self, weak content] in
+            if let content { self?.stopMole(content) }
+        }
         content.onRescan = { [weak self] in
             self?.review.close()
             self?.inspectDisk(force: true, showDetails: true)
         }
         content.onCancel = { [weak self] in self?.review.close() }
         content.onConfirm = { [weak self, weak content] in
-            guard let self, self.review.isShown, let content, self.review.contentViewController === content,
+            guard let self, self.inspection == nil, self.review.isShown, let content, self.review.contentViewController === content,
                   let plan = content.plan, !plan.items.isEmpty else { return }
             self.review.close()
             if plan.expired { self.inspectDisk(showDetails: true); return }
@@ -349,6 +409,7 @@ final class SettingsViewController: NSViewController {
         review.animates = false
         review.contentViewController = content
         review.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
+        if deep { startMole(content) }
     }
 
     @objc private func cleanup(_ sender: NSButton) {
@@ -446,6 +507,7 @@ private final class MetricCardView: DashboardCardView {
     private let titleLabel: NSTextField
     let cleanupStatus = NSTextField(labelWithString: "")
     private(set) var cleanupButton: NSButton?
+    private(set) var moleButton: NSButton?
     private(set) var detailsButton: NSButton?
     private var renderedColor: MetricColor?
 
@@ -502,8 +564,16 @@ private final class MetricCardView: DashboardCardView {
                                           tint: disk ? .systemBlue : .systemPurple)
             cleanupButton = button
             if disk {
+                let mole = NSButton.capsule("深度扫描", symbol: "sparkle.magnifyingglass", frame: button.frame, tint: .systemBlue)
+                mole.isHidden = true
+                mole.isEnabled = false
+                mole.setAccessibilityIdentifier("mole-start")
+                mole.setAccessibilityLabel("使用 Mole 深度扫描")
+                mole.toolTip = "使用 Mole 只读预扫描，查看可清理文件和目录占用"
+                contentView?.addSubview(mole)
+                moleButton = mole
                 let info = NSButton.capsule("", symbol: "info.circle", frame: NSRect(x: 148, y: 11, width: 32, height: 30))
-                info.toolTip = "查看清理范围、影响和文件列表"
+                info.toolTip = "查看清理范围与影响，或使用 Mole 深度扫描"
                 info.setAccessibilityLabel(info.toolTip)
                 info.setAccessibilityIdentifier("cleanup-details")
                 contentView?.addSubview(info)

@@ -119,6 +119,107 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
+    func testMoleFromEmptyCardShowsNewPlanAndRequiresConfirmation() async throws {
+        let home = try isolatedCleanupHome()
+        let root = home.appendingPathComponent(DiskCleanup.Kind.gradle.directory)
+        let file = root.appendingPathComponent(String(repeating: "f", count: 32))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data(repeating: 42, count: 16384).write(to: file)
+        let settings = SettingsViewController()
+        let presenter = DashboardPresentationController(contentViewController: settings, observesOutsideEvents: false)
+        presenter.panel.ignoresMouseEvents = true
+        let screen = PresentationTests.fixtureScreen
+        presenter.toggle(anchor: NSRect(x: screen.midX, y: screen.maxY, width: 70, height: 22),
+                         visibleFrame: screen, activate: false)
+        defer { presenter.close() }
+        settings.scanDisk = { try DiskCleanup(home: home).scan() }
+        settings.scanWithMole = { throw MolePreview.Failure.missing }
+        var calls = 0
+        settings.runCleanup = { plan in
+            calls += 1
+            XCTAssertEqual(plan.items.map(\.name), [file.lastPathComponent])
+            return .init(delta: nil, seconds: 0, outcome: .completed)
+        }
+        func button(_ view: NSView, _ name: String) throws -> NSButton {
+            try XCTUnwrap(descendants(view).first { $0.accessibilityIdentifier() == name } as? NSButton)
+        }
+        func press(_ button: NSButton) {
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertTrue(button.sendAction(button.action, to: button.target))
+        }
+        let start = try button(settings.view, "mole-start")
+        let action = try button(settings.view, "space-cleanup")
+        let info = try button(settings.view, "cleanup-details")
+        settings.inspectDisk()
+        for _ in 0..<200 where !start.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(start.isHidden)
+        press(start)
+        let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: \.isVisible))
+        child.ignoresMouseEvents = true
+        let view = try XCTUnwrap(child.contentView)
+        for _ in 0..<200 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(try button(view, "confirm-cleanup").isEnabled)
+        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextView)?.string.contains("Homebrew") == true })
+        settings.scanWithMole = {
+            try DiskCleanup(home: home).scan(now: .now.addingTimeInterval(31 * 86400), mole: mockMole(home, [file.path]))
+        }
+        press(try button(view, "mole-preview"))
+        XCTAssertFalse(try button(view, "confirm-cleanup").isEnabled)
+        for _ in 0..<200 where !action.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextView)?.string.contains("22.97GB") == true })
+        XCTAssertTrue(descendants(view).contains { ($0 as? NSTextView)?.string.contains("16.4KB") == true })
+        XCTAssertEqual(calls, 0)
+        press(try button(view, "confirm-cleanup"))
+        for _ in 0..<100 where calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor
+    func testDismissStopsMoleAndKeepsQuickResult() async throws {
+        let settings = SettingsViewController()
+        let presenter = DashboardPresentationController(contentViewController: settings, observesOutsideEvents: false)
+        presenter.panel.ignoresMouseEvents = true
+        let screen = PresentationTests.fixtureScreen
+        presenter.toggle(anchor: NSRect(x: screen.midX, y: screen.maxY, width: 70, height: 22),
+                         visibleFrame: screen, activate: false)
+        defer { presenter.close() }
+        settings.scanDisk = { .init(items: [], unavailable: [], protected: []) }
+        settings.inspectDisk()
+        let views = descendants(settings.view)
+        let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "mole-start" } as? NSButton)
+        for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        for viaClose in [true, false] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["10"]
+            settings.scanWithMole = {
+                try MolePreview.waitForPreview(process, timeout: 3)
+                throw MolePreview.Failure.incomplete
+            }
+            XCTAssertTrue(button.sendAction(button.action, to: button.target))
+            for _ in 0..<100 where !process.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(process.isRunning)
+            XCTAssertFalse(button.isEnabled)
+            let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: \.isVisible))
+            child.ignoresMouseEvents = true
+            if viaClose { presenter.panel.cancelOperation(nil) }
+            else {
+                let stop = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "mole-preview" } as? NSButton)
+                XCTAssertTrue(stop.sendAction(stop.action, to: stop.target))
+                XCTAssertTrue(child.isVisible)
+                presenter.panel.cancelOperation(nil)
+            }
+            for _ in 0..<100 where process.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(process.isRunning)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertTrue(presenter.panel.isVisible)
+            XCTAssertTrue(views.contains { ($0 as? NSTextField)?.stringValue == "待清理 · 约 0 B" })
+        }
+    }
+
+    @MainActor
     func testFailedScanAndEmptyScanDisableDeletion() async throws {
         let settings = SettingsViewController()
         let views = descendants(settings.view)

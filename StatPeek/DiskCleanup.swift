@@ -10,20 +10,37 @@ struct DiskCleanup: Sendable {
         case simulator = "模拟器轮转日志"
         case go = "Go 编译缓存"
 
+        case gradle = "Gradle 本地构建缓存"
+        case prebuilds = "npm 预编译下载"
+        case tnpm = "tnpm 调试日志"
+        case metadata = "pnpm 包索引"
+        case manifests = "Homebrew 软件包清单"
+
+        var requiresMole: Bool {
+            switch self {
+            case .bottles, .npm, .simulator, .go: false
+            default: true
+            }
+        }
+
         var directory: String {
             switch self {
-            case .bottles: "Library/Caches/Homebrew/downloads"
+            case .bottles, .manifests: "Library/Caches/Homebrew/downloads"
             case .npm: ".npm/_logs"
             case .simulator: "Library/Logs/CoreSimulator"
             case .go: "Library/Caches/go-build"
+            case .gradle: ".gradle/caches/build-cache-1"
+            case .prebuilds: ".npm/_prebuilds"
+            case .tnpm: ".tnpm/_logs"
+            case .metadata: "Library/Caches/pnpm/metadata-v1.3/registry.npmjs.org"
             }
         }
 
         var effect: String {
             switch self {
-            case .bottles: "再次安装时可能需要重新下载。"
-            case .npm, .simulator: "旧日志将无法用于排查故障。"
-            case .go: "下次构建可能需要重新编译。"
+            case .bottles, .prebuilds, .metadata, .manifests: "再次安装时可能需要重新下载。"
+            case .npm, .tnpm, .simulator: "旧日志将无法用于排查故障。"
+            case .go, .gradle: "下次构建可能需要重新编译。"
             }
         }
 
@@ -31,8 +48,12 @@ struct DiskCleanup: Sendable {
             let pattern: String
             switch self {
             case .bottles: pattern = #"^[0-9a-f]{64}--[A-Za-z0-9@+_.-]+\.bottle(\.[0-9]+)?\.tar\.gz\z"#
-            case .npm: pattern = #"^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(_[0-9]{2}){2}_[0-9]{3}Z-debug-[0-9]+\.log\z"#
+            case .npm, .tnpm: pattern = #"^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(_[0-9]{2}){2}_[0-9]{3}Z-debug-[0-9]+\.log\z"#
             case .simulator: pattern = #"^CoreSimulator(\.[A-Za-z0-9_-]+)*\.(prev\.log|log\.[0-9]+(\.gz)?)\z"#
+            case .gradle: pattern = #"^[0-9a-f]{32}\z"#
+            case .prebuilds: pattern = #"^[0-9a-f]{6}-[A-Za-z0-9@+_.-]+-darwin-(arm64|x64)\.tar\.gz\z"#
+            case .metadata: pattern = #"^[a-z0-9][a-z0-9._-]*\.json\z"#
+            case .manifests: pattern = #"^[0-9a-f]{64}--[A-Za-z0-9@+_.-]+\.bottle_manifest\.json\z"#
             case .go: pattern = #"^[0-9a-f]{64}-[ad]\z"#
             }
             return name.range(of: pattern, options: .regularExpression) != nil
@@ -59,14 +80,16 @@ struct DiskCleanup: Sendable {
         let protected: Set<Kind>
         let limited: Bool
         let checked: ContinuousClock.Instant
+        let mole: MolePreview?
 
         init(items: [Item], unavailable: Set<Kind>, protected: Set<Kind>, limited: Bool = false,
-             checked: ContinuousClock.Instant = .now) {
+             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil) {
             self.items = items
             self.unavailable = unavailable
             self.protected = protected
             self.limited = limited
             self.checked = checked
+            self.mole = mole
         }
 
         var partial: Bool { limited || !unavailable.isEmpty }
@@ -178,14 +201,27 @@ struct DiskCleanup: Sendable {
         stride(from: 0, to: items.count, by: 128).map { items[$0..<min($0 + 128, items.count)] }
     }
 
-    func scan(now: Date = Date()) throws -> Plan {
+    func deepScan() throws -> Plan {
+        _ = try protections()
+        let preview = try MolePreview.run()
+        return try scan(mole: preview)
+    }
+
+    func scan(now: Date = Date(), mole: MolePreview? = nil) throws -> Plan {
         let rules = try protections()
         var items = [Item](), unavailable = Set<Kind>(), excluded = Set<Kind>()
         let limit = 512
+        let targets = Set(mole?.entries.map(\.relative) ?? [])
+        var seen = Set<ino_t>()
         for kind in Kind.allCases {
             if items.count == limit { break }
             try Task.checkCancellation()
             let root = kind.directory
+            // Only StatPeek's fixed roots can be opened. A directory hint
+            // never grants recursive access or authorizes an arbitrary child.
+            if kind.requiresMole && !targets.contains(root) && !targets.contains(where: { $0.hasPrefix(root + "/") }) {
+                continue
+            }
             if protected(root, by: rules) { excluded.insert(kind); continue }
             do {
                 // Go uses fixed hexadecimal shards. Never follow arbitrary subdirectories.
@@ -209,8 +245,10 @@ struct DiskCleanup: Sendable {
                                 String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
                             }
                             if kind == .go && !name.hasPrefix(parent.suffix(2)) { continue }
+                            if kind.requiresMole && !targets.contains(root) && !targets.contains(parent + "/" + name) { continue }
                             if let item = candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
-                                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules) {
+                                                    cutoff: Int(now.timeIntervalSince1970) - Self.minimumAge, rules: rules),
+                               seen.insert(item.inode).inserted {
                                 items.append(item)
                             }
                         }
@@ -230,10 +268,11 @@ struct DiskCleanup: Sendable {
             }
         }
         return Plan(items: idle.filter { !unavailable.contains($0.kind) }, unavailable: unavailable,
-                    protected: excluded, limited: items.count == limit)
+                    protected: excluded, limited: items.count == limit, mole: mole)
     }
 
-    func apply(_ plan: Plan, now: Date = Date()) -> SpaceCleanup.DiskOutcome {
+    func apply(_ plan: Plan, now: Date = Date(),
+               remove: (Int32, String, Int32) -> Int32 = { unlinkat($0, $1, $2) }) -> SpaceCleanup.DiskOutcome {
         guard !plan.expired, !plan.items.isEmpty else { return .failed }
         var removed = 0
         for batch in batches(plan.items) {
@@ -257,7 +296,7 @@ struct DiskCleanup: Sendable {
                     guard fstatat(fd, item.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
                           current.st_dev == item.device, current.st_ino == item.inode,
                           current.st_ctimespec.tv_sec == item.changed, current.st_ctimespec.tv_nsec == item.nanos else { return }
-                    if unlinkat(fd, item.name, flags) == 0 { removed += 1 }
+                    if remove(fd, item.name, flags) == 0 { removed += 1 }
                 }
             }
         }

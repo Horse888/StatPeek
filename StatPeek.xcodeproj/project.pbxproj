@@ -18,6 +18,7 @@
 		2071D6C0204480A2D2889831 /* StatusStripLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DF977832BE116A2F0B5F6B0 /* StatusStripLayout.swift */; };
 		29B9FDA8DEAED3492B202227 /* DashboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01831CAFA6F23EB98B3613C0 /* DashboardTests.swift */; };
 		2A958BABBDA44E2089C6B708 /* SpaceCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D9B09E47917D9E7A92727F1 /* SpaceCleanup.swift */; };
+		36B5FA1871BA4E4F539E7ABD /* MolePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F2834F44830AD4D74CAD729 /* MolePreview.swift */; };
 		3BC48BF0420C965E012D0A47 /* ServiceManagement.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D9CC245F21AAC60844976758 /* ServiceManagement.framework */; };
 		3FEE614EC833A2DB7852426E /* DiskHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF8EFBA45662765A29AEDD02 /* DiskHistory.swift */; };
 		40D1B23E014095B8CD3E7F7F /* LoginItemController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 518F85A4F59D0BDCBCE23035 /* LoginItemController.swift */; };
@@ -55,6 +56,7 @@
 		B0AAA53E3098B11607369968 /* CacheCare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7706DC74AF6CF32BF6CE1480 /* CacheCare.swift */; };
 		B36A85D28CE7A55006F19BCE /* DiskHistoryPanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC110A4D9D8B4547863CD606 /* DiskHistoryPanelTests.swift */; };
 		BCE0FD98DBEDA33E32679E9B /* SystemSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B06949D180EDCD56C44FC9B5 /* SystemSampler.swift */; };
+		C0AC95657871098FE7C3FFEA /* MolePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F2834F44830AD4D74CAD729 /* MolePreview.swift */; };
 		C128A0F7A3B2E500D5D2645A /* DiskHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */; };
 		C681B217F74FB5B0621AD523 /* CleanupReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E7C5311E976DAC991AC328B /* CleanupReview.swift */; };
 		DB01BDF97BB8E5D6ABCBF2CD /* StatusStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6D8F607A7BBFBB45DFE0FC1 /* StatusStripView.swift */; };
@@ -81,6 +83,7 @@
 		518F85A4F59D0BDCBCE23035 /* LoginItemController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItemController.swift; sourceTree = "<group>"; };
 		5DF977832BE116A2F0B5F6B0 /* StatusStripLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripLayout.swift; sourceTree = "<group>"; };
 		5E983AC4CDEA3CA5600ADA70 /* StatPeekTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StatPeekTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F2834F44830AD4D74CAD729 /* MolePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MolePreview.swift; sourceTree = "<group>"; };
 		628C413274D2CDDCBC313E1C /* StatusStripText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripText.swift; sourceTree = "<group>"; };
 		6EE572E265312F47A5C974CD /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = System/Library/Frameworks/AppKit.framework; sourceTree = SDKROOT; };
 		7487870B95D0E5DFBB501822 /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
@@ -209,6 +212,7 @@
 				39C8B3C0CA4BEDA467302EFF /* Metrics.swift */,
 				D8D23165BEAD66738A4218DB /* MetricSelection.swift */,
 				9819FBF4274EAB7E70C6797F /* ModuleSymbolView.swift */,
+				5F2834F44830AD4D74CAD729 /* MolePreview.swift */,
 				7487870B95D0E5DFBB501822 /* SettingsViewController.swift */,
 				8D9B09E47917D9E7A92727F1 /* SpaceCleanup.swift */,
 				2BB1B52DA18F0AE5306E6645 /* StatPeekApp.swift */,
@@ -332,6 +336,7 @@
 				9E9AD4DAF41B9A9A57456FBA /* MetricSelection.swift in Sources */,
 				973E5998A2EAAE66EC49CFFF /* Metrics.swift in Sources */,
 				0C1BA050566EE65C296938CC /* ModuleSymbolView.swift in Sources */,
+				C0AC95657871098FE7C3FFEA /* MolePreview.swift in Sources */,
 				76F60D225E652FCD0B4CD0AD /* PresentationTests.swift in Sources */,
 				17F85B26F0E93BCCA1E62387 /* SettingsViewController.swift in Sources */,
 				48EEBE8C2F9C4FF14E73AD9D /* SpaceCleanup.swift in Sources */,
@@ -361,6 +366,7 @@
 				91CB1DD5E6A819BB1A7E3D10 /* MetricSelection.swift in Sources */,
 				5F0328C4BFE82FD2E4A95412 /* Metrics.swift in Sources */,
 				705ACAE03B92EF0114B9FF49 /* ModuleSymbolView.swift in Sources */,
+				36B5FA1871BA4E4F539E7ABD /* MolePreview.swift in Sources */,
 				9FFA710C34C25A5F859E449B /* SettingsViewController.swift in Sources */,
 				2A958BABBDA44E2089C6B708 /* SpaceCleanup.swift in Sources */,
 				E021DA127E9ECF916F0A49ED /* StatPeekApp.swift in Sources */,
@@ -485,7 +491,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 52;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -553,7 +559,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 52;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

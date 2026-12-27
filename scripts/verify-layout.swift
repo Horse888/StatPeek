@@ -69,6 +69,60 @@ struct LayoutVerification {
             !$0.frame.intersects(NSScreen.screens[0].frame) && $0.visibleFrame.height > 960 && $0.visibleFrame.width > 1100
         }) else { fatalError("An independent extended display is required") }
         let origin = target.visibleFrame.origin
+        if CommandLine.arguments.contains("--mole") {
+            controller.scanDisk = { try DiskCleanup().scan() }
+            controller.inspectDisk(force: true)
+            let presentation = DashboardPresentationController(contentViewController: controller, observesOutsideEvents: false)
+            let window = presentation.panel
+            window.ignoresMouseEvents = true
+            window.animationBehavior = .none
+            window.appearance = NSAppearance(named: .aqua)
+            defer { presentation.close(); controller.dashboardClosed() }
+            controller.prepareToShow(availableHeight: 1378)
+            let area = NSRect(x: origin.x + 430, y: origin.y + 40, width: 430, height: controller.view.frame.height + 12)
+            let anchor = NSRect(x: origin.x + 640, y: area.maxY, width: 107, height: 24)
+            presentation.toggle(anchor: anchor, visibleFrame: area, activate: false)
+            func capture(_ number: Int, _ name: String, _ panel: NSWindow) throws {
+                panel.ignoresMouseEvents = true
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                precondition(!panel.isKeyWindow && !panel.isMainWindow && !NSApp.isActive)
+                precondition(target.visibleFrame.contains(panel.frame))
+                let state: [String: Any] = ["sequence": number, "name": name, "window": panel.windowNumber]
+                try JSONSerialization.data(withJSONObject: state).write(to: output.appendingPathComponent("state.json"), options: .atomic)
+                let ack = output.appendingPathComponent("ack-\(number)")
+                let timeout = Date().addingTimeInterval(10)
+                while !FileManager.default.fileExists(atPath: ack.path), Date() < timeout {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                }
+                precondition(FileManager.default.fileExists(atPath: ack.path))
+            }
+            func button(_ view: NSView, _ name: String) -> NSButton {
+                descendants(view).first { $0.accessibilityIdentifier() == name } as! NSButton
+            }
+            let info = button(controller.view, "cleanup-details")
+            let shortcut = button(controller.view, "mole-start")
+            let limit = Date().addingTimeInterval(15)
+            while !info.isEnabled && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            try capture(1, "quick", window)
+            let entry = shortcut.isEnabled ? shortcut : info
+            let begin = Date()
+            precondition(entry.sendAction(entry.action, to: entry.target))
+            let child = window.childWindows!.first(where: \.isVisible)!
+            if entry === info {
+                let deep = button(child.contentView!, "mole-preview")
+                precondition(deep.sendAction(deep.action, to: deep.target))
+            }
+            precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
+            try capture(2, "scanning", child)
+            while !info.isEnabled && Date().timeIntervalSince(begin) < 165 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            }
+            try capture(3, "result", child)
+            precondition(descendants(child.contentView!).contains { ($0 as? NSTextView)?.string.contains("Mole 预扫描") == true })
+            let report: [String: Any] = ["seconds": Date().timeIntervalSince(begin), "confirmed": false]
+            try JSONSerialization.data(withJSONObject: report).write(to: output.appendingPathComponent("result.json"))
+            return
+        }
         var states: [[String: Any]] = []
         var sequence = 0
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {

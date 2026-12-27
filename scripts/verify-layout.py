@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path, help='A new directory for fixture screenshots and measurements')
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--mole', action='store_true', help='Inspect real user caches with preview-only Mole in an isolated panel')
     scenario.add_argument('--color-picker', action='store_true', help='Verify native color Popover close/reopen lifecycle instead of the layout matrix')
     scenario.add_argument('--layered-dismissal', action='store_true', help='Verify two-step Escape and outside dismissal with the native color Popover')
     scenario.add_argument('--status-gesture', action='store_true', help='Drive native status-button gestures in an independent nonactivating window')
@@ -26,7 +27,7 @@ def main():
     build = next(item['buildSettings'] for item in settings if item['target'] == 'StatPeek')
     runner = Path(build['TARGET_BUILD_DIR']) / 'StatPeekLayoutVerification'
     runner.parent.mkdir(parents=True, exist_ok=True)
-    sources = ['CacheCare', 'CleanupReview', 'DiskCleanup', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
+    sources = ['CacheCare', 'CleanupReview', 'MolePreview', 'DiskCleanup', 'SpaceCleanup', 'SettingsViewController', 'GlassSurfaceView', 'ModuleSymbolView', 'Metrics', 'MetricSelection',
                'StatusStripLayout', 'StatusStripText', 'StatusStripView', 'SystemSampler', 'LoginItemController', 'DashboardPresentationController',
                'DiskHistory', 'DiskHistoryStore', 'DiskHistoryViewController']
     fixture = ('verify-status-strip.swift' if args.status_strip else
@@ -41,6 +42,8 @@ def main():
         subprocess.run(command, check=True, cwd=repo)
         with (output / 'runner.log').open('w') as log:
             fixture_args = ['--layered-dismissal'] if args.layered_dismissal else []
+            if args.mole:
+                fixture_args = ['--mole']
             environment = dict(os.environ, STATPEEK_FIXTURE_VERSION=f"v{build['MARKETING_VERSION']} ({build['CURRENT_PROJECT_VERSION']})")
             icon_app = Path(build['TARGET_BUILD_DIR']) / 'StatPeek.app'
             if not icon_app.is_dir():
@@ -67,6 +70,10 @@ def main():
                     process.terminate()
                     process.wait()
         result = json.loads((output / 'result.json').read_text())
+        if args.mole:
+            assert len(seen) == 3 and result['confirmed'] is False
+            print(f"Mole scan completed in {result['seconds']:.1f}s without confirmation: {output}")
+            return
         if args.status_strip:
             assert len(result['states']) == len(seen) == 2
             assert all(not s['app_activated'] and s['native_label_count'] == 8 for s in result['states'])
