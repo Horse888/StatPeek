@@ -1,7 +1,31 @@
 import AppKit
 import XCTest
+import ServiceManagement
 
 final class DashboardTests: XCTestCase {
+    @MainActor func testDailyCacheCareDoesNotChangeManualCleanupOrLoginSettings() throws {
+        let controller = SettingsViewController()
+        let views = descendants(controller.view)
+        let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "dashboard-settings" } as? NSButton)
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertNotNil(button.action)
+        XCTAssertEqual(controller.settingsMenu(status: .notRegistered).items.first?.state, .off)
+        let enabled = controller.settingsMenu(status: .enabled)
+        XCTAssertEqual(enabled.items.first?.state, .on)
+        XCTAssertEqual(enabled.items.first?.title, "每天 04:30 清理开发缓存")
+        XCTAssertNotNil(enabled.item(withTitle: "查看上次清理日志…"))
+        XCTAssertTrue(enabled.items.last?.title.contains("ZY的App工坊") == true)
+        let pending = controller.settingsMenu(status: .requiresApproval)
+        XCTAssertEqual(pending.items.first?.state, .mixed)
+        XCTAssertNotNil(pending.item(withTitle: "允许 StatPeek 在后台运行…"))
+        XCTAssertNil(CacheCare.command([]))
+        XCTAssertNil(CacheCare.command(["--daily-cache-care", "/tmp"]))
+        for id in ["space-cleanup", "memory-cleanup", "launch-at-login"] {
+            let other = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == id } as? NSButton)
+            XCTAssertNotEqual(other.action, button.action)
+        }
+    }
+
     func testMoleCleanupUsesOneNoninteractiveCleanAndReportsMeasuredDelta() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)

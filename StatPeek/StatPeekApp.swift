@@ -3,6 +3,7 @@ import AppKit
 @main
 enum StatPeekApp {
     @MainActor static func main() {
+        if let result = CacheCare.command(Array(CommandLine.arguments.dropFirst())) { exit(result) }
         let application = NSApplication.shared
         let delegate = AppDelegate()
         application.delegate = delegate

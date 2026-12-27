@@ -26,6 +26,7 @@
 		4F5A9464DB54B6A0BF934851 /* CompactLayoutAndLoginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA41ED99CD1127309D1DFDDB /* CompactLayoutAndLoginTests.swift */; };
 		555A68CE7543331ED9FFA959 /* StatusStripRenderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C8ED9BD8612CDCB73899397 /* StatusStripRenderingTests.swift */; };
 		568A7916D99820D4B347948A /* DiskHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC5B5B08DD09C8E43512239F /* DiskHistoryTests.swift */; };
+		5DAA914E6C20CFD205E4F38C /* CacheCare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7706DC74AF6CF32BF6CE1480 /* CacheCare.swift */; };
 		5F0328C4BFE82FD2E4A95412 /* Metrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39C8B3C0CA4BEDA467302EFF /* Metrics.swift */; };
 		6AB40EC47EDE2C56E6F74BBA /* Charts.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2575D6FDEC2236B9E18BE03F /* Charts.framework */; };
 		6B33D78FC405C7D25B5D5736 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A47D176D2605281285B966D2 /* IOKit.framework */; };
@@ -41,12 +42,14 @@
 		90FEA1D3A8592659CD57EC25 /* SystemSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B06949D180EDCD56C44FC9B5 /* SystemSampler.swift */; };
 		91CB1DD5E6A819BB1A7E3D10 /* MetricSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8D23165BEAD66738A4218DB /* MetricSelection.swift */; };
 		9261E6464E4B52A0A09FD0EE /* Charts.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2575D6FDEC2236B9E18BE03F /* Charts.framework */; };
+		95E174F02CB82F994746863B /* com.zyapps.StatPeek.cache-care.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = E391634E97495B79FE36EAF4 /* com.zyapps.StatPeek.cache-care.plist */; };
 		973E5998A2EAAE66EC49CFFF /* Metrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39C8B3C0CA4BEDA467302EFF /* Metrics.swift */; };
 		9C52BBFA23FC20503B04ED26 /* StatusStripText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 628C413274D2CDDCBC313E1C /* StatusStripText.swift */; };
 		9E9AD4DAF41B9A9A57456FBA /* MetricSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8D23165BEAD66738A4218DB /* MetricSelection.swift */; };
 		9FFA710C34C25A5F859E449B /* SettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7487870B95D0E5DFBB501822 /* SettingsViewController.swift */; };
 		A18E1D33121E0A7EFFF144EA /* GlassSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04CE439434C307BD64C8F720 /* GlassSurfaceView.swift */; };
 		AD4B8FB3388A8F7C8A44DEF5 /* LoginItemController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 518F85A4F59D0BDCBCE23035 /* LoginItemController.swift */; };
+		B0AAA53E3098B11607369968 /* CacheCare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7706DC74AF6CF32BF6CE1480 /* CacheCare.swift */; };
 		B36A85D28CE7A55006F19BCE /* DiskHistoryPanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC110A4D9D8B4547863CD606 /* DiskHistoryPanelTests.swift */; };
 		BCE0FD98DBEDA33E32679E9B /* SystemSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B06949D180EDCD56C44FC9B5 /* SystemSampler.swift */; };
 		C128A0F7A3B2E500D5D2645A /* DiskHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */; };
@@ -55,9 +58,23 @@
 		E315E9270B78A5F2470E6577 /* AppKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6EE572E265312F47A5C974CD /* AppKit.framework */; };
 		E5BB595334EC2FB4ADE12A67 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 3620CEE08054374DA4273318 /* libsqlite3.tbd */; };
 		E71D2CD4BF5082B7720CA641 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0EEC2CA6280C05DDF6CA9F88 /* Assets.xcassets */; };
+		EF21FF0B1094BFFBA433724A /* cache_care.py in Resources */ = {isa = PBXBuildFile; fileRef = 46BE03A1006F3C5C62DA7D27 /* cache_care.py */; };
 		F3F517AF36DA6E64C330B43E /* DiskHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */; };
 		F87056D02417F20633333104 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1E825A590F2CD477E4024CD /* SwiftUI.framework */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0483AD46E0C69FAA977E8782 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchAgents;
+			dstSubfolderSpec = 1;
+			files = (
+				95E174F02CB82F994746863B /* com.zyapps.StatPeek.cache-care.plist in CopyFiles */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		01831CAFA6F23EB98B3613C0 /* DashboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardTests.swift; sourceTree = "<group>"; };
@@ -68,12 +85,14 @@
 		2BB1B52DA18F0AE5306E6645 /* StatPeekApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatPeekApp.swift; sourceTree = "<group>"; };
 		3620CEE08054374DA4273318 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		39C8B3C0CA4BEDA467302EFF /* Metrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Metrics.swift; sourceTree = "<group>"; };
+		46BE03A1006F3C5C62DA7D27 /* cache_care.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = cache_care.py; sourceTree = "<group>"; };
 		518F85A4F59D0BDCBCE23035 /* LoginItemController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItemController.swift; sourceTree = "<group>"; };
 		5DF977832BE116A2F0B5F6B0 /* StatusStripLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripLayout.swift; sourceTree = "<group>"; };
 		5E983AC4CDEA3CA5600ADA70 /* StatPeekTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StatPeekTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		628C413274D2CDDCBC313E1C /* StatusStripText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripText.swift; sourceTree = "<group>"; };
 		6EE572E265312F47A5C974CD /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = System/Library/Frameworks/AppKit.framework; sourceTree = SDKROOT; };
 		7487870B95D0E5DFBB501822 /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
+		7706DC74AF6CF32BF6CE1480 /* CacheCare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CacheCare.swift; sourceTree = "<group>"; };
 		84D12301FD047A7AF74DC7C3 /* PresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationTests.swift; sourceTree = "<group>"; };
 		88811A181DE61639A06B5176 /* StatusBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarController.swift; sourceTree = "<group>"; };
 		8C8ED9BD8612CDCB73899397 /* StatusStripRenderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripRenderingTests.swift; sourceTree = "<group>"; };
@@ -90,6 +109,7 @@
 		C1E825A590F2CD477E4024CD /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		D8D23165BEAD66738A4218DB /* MetricSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricSelection.swift; sourceTree = "<group>"; };
 		D9CC245F21AAC60844976758 /* ServiceManagement.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ServiceManagement.framework; path = System/Library/Frameworks/ServiceManagement.framework; sourceTree = SDKROOT; };
+		E391634E97495B79FE36EAF4 /* com.zyapps.StatPeek.cache-care.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "com.zyapps.StatPeek.cache-care.plist"; sourceTree = "<group>"; };
 		E6D8F607A7BBFBB45DFE0FC1 /* StatusStripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripView.swift; sourceTree = "<group>"; };
 		EEEFE6286F25CE5FD679FA24 /* StatPeekTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatPeekTests.swift; sourceTree = "<group>"; };
 		FC110A4D9D8B4547863CD606 /* DiskHistoryPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskHistoryPanelTests.swift; sourceTree = "<group>"; };
@@ -139,6 +159,7 @@
 		822131E3DDF722950C521B47 = {
 			isa = PBXGroup;
 			children = (
+				91B8ECCD8DB95F1E0A41D91E /* Maintenance */,
 				C3648E1FDFD2A513DC7ED959 /* StatPeek */,
 				BBBC4DDC3413D6DFCF913998 /* StatPeekTests */,
 				08C8BFBC977ADAE308C4C3A1 /* Frameworks */,
@@ -153,6 +174,15 @@
 				5E983AC4CDEA3CA5600ADA70 /* StatPeekTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		91B8ECCD8DB95F1E0A41D91E /* Maintenance */ = {
+			isa = PBXGroup;
+			children = (
+				46BE03A1006F3C5C62DA7D27 /* cache_care.py */,
+				E391634E97495B79FE36EAF4 /* com.zyapps.StatPeek.cache-care.plist */,
+			);
+			path = Maintenance;
 			sourceTree = "<group>";
 		};
 		BBBC4DDC3413D6DFCF913998 /* StatPeekTests */ = {
@@ -173,6 +203,7 @@
 			isa = PBXGroup;
 			children = (
 				0EEC2CA6280C05DDF6CA9F88 /* Assets.xcassets */,
+				7706DC74AF6CF32BF6CE1480 /* CacheCare.swift */,
 				A6ED15196F2C5A2FC6ADC174 /* DashboardPresentationController.swift */,
 				FF8EFBA45662765A29AEDD02 /* DiskHistory.swift */,
 				A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */,
@@ -204,6 +235,7 @@
 			buildPhases = (
 				C2F4B515E0F36E8327F3B7B6 /* Sources */,
 				5D0A2B69A70E3043B16F870F /* Resources */,
+				0483AD46E0C69FAA977E8782 /* CopyFiles */,
 				C046BF1CADCBD1DAED0A6514 /* Frameworks */,
 			);
 			buildRules = (
@@ -278,6 +310,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E71D2CD4BF5082B7720CA641 /* Assets.xcassets in Resources */,
+				EF21FF0B1094BFFBA433724A /* cache_care.py in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -288,6 +321,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B0AAA53E3098B11607369968 /* CacheCare.swift in Sources */,
 				4F5A9464DB54B6A0BF934851 /* CompactLayoutAndLoginTests.swift in Sources */,
 				0B84A0462152832AF9F614E5 /* DashboardPresentationController.swift in Sources */,
 				29B9FDA8DEAED3492B202227 /* DashboardTests.swift in Sources */,
@@ -317,6 +351,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5DAA914E6C20CFD205E4F38C /* CacheCare.swift in Sources */,
 				4E718466048363E2AC84CA10 /* DashboardPresentationController.swift in Sources */,
 				3FEE614EC833A2DB7852426E /* DiskHistory.swift in Sources */,
 				C128A0F7A3B2E500D5D2645A /* DiskHistoryStore.swift in Sources */,
@@ -366,6 +401,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "仅检查文稿中 Codex 目录下完全重复的截图，保留全部文件路径。";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 ZY";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -402,6 +438,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "仅检查文稿中 Codex 目录下完全重复的截图，保留全部文件路径。";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 ZY";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -449,7 +486,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 46;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -517,7 +554,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 46;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

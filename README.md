@@ -27,6 +27,23 @@ A compact macOS menu bar monitor. Selected metrics appear in two rows of colored
 - 全部取消时仍保留一个可点击图标，随时恢复显示项。
 - 指标采样与磁盘历史均在本机运行。
 
+## 每日开发缓存维护
+
+在面板右上角打开「设置」，勾选「每天 04:30 清理开发缓存」。新安装默认关闭，取消勾选可注销任务。macOS 在当前用户登录后按本机时间调度，StatPeek 菜单栏和 Codex 都可以退出。此功能独立于开机启动、Mole 和手动内存清理。需要本机 Xcode 工具链和 APFS。
+
+| 对象 | 自动处理范围 |
+| --- | --- |
+| 模拟器壁纸 | 仅已关机、未占用且可处理快照独占空间超过 1 GiB 的单台设备。在临时快照目录中合并内容完全相同的数据块。 |
+| 真机安装缓存 | 同一设备、应用标识和签名团队，最新构建号更高、版本未回退且新旧包均通过签名验证。保留新版，跳过未静置满 24 小时的旧缓存、占用和变化中的文件。 |
+| Instruments | 仅系统临时目录下格式匹配、闲置超过 7 天的跟踪文件。保留 .trace 报告。 |
+| Codex 截图 | 在 `~/.codex/visualizations` 和 `~/Documents/Codex` 各自目录内检查静置超过 24 小时且不小于 256 KiB 的 PNG、JPEG 和 WebP。用 APFS 写时复制去重，保留路径，修改一份不会影响其他副本。 |
+
+可在「设置」查看上次运行日志，路径为 `~/Library/Logs/StatPeek-cache-care.log`。未授权的目录会跳过，其他检查继续。若后台任务被禁用，可在系统「登录项与扩展」中管理。若日志提示访问受限，请核对「隐私与安全性」中 StatPeek 的文件夹授权。macOS 27.3 及以上优先按 [Apple 的文件夹授权说明](https://support.apple.com/en-us/149699) 选择所需目录。真机旧安装缓存位于 `~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas`，文稿截图位于 `~/Documents/Codex`。如果只授权部分文件夹，系统会在「文件与文件夹」中显示授权结果。
+
+完全磁盘访问权限覆盖整个应用以及它启动的工具。开启前请确认信任本机安装及手动清理所使用的 Mole。重签名后请复核系统授权。
+
+运行 `/usr/bin/python3 -I -B -S Maintenance/test_cache_care.py` 可验证隔离样例与脚本摘要。安装后用 `~/Applications/StatPeek.app/Contents/MacOS/StatPeek --check-cache-care` 进行只读检查。终端和后台的权限可能不同，请以实际任务日志为准。
+
 ## 构建与运行
 
 需要 macOS 13+ 和支持 Swift 6 的 Xcode。本次验证环境为 Apple Silicon、Xcode 27.1。

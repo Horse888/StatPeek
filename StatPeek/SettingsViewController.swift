@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 
 @MainActor
 final class SettingsViewController: NSViewController {
@@ -40,7 +41,25 @@ final class SettingsViewController: NSViewController {
         icon.setAccessibilityElement(false)
         icon.setAccessibilityIdentifier("app-icon")
         dashboardContent.addSubview(icon)
-        let heading = text("StatPeek", frame: NSRect(x: 50, y: 662, width: 224, height: 24), size: 18, weight: .semibold)
+        let heading = text("StatPeek", frame: NSRect(x: 50, y: 662, width: 142, height: 24), size: 18, weight: .semibold)
+        let settings = NSButton(title: "设置", target: self, action: #selector(showSettings(_:)))
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        settings.imagePosition = .imageLeading
+        settings.controlSize = .small
+        settings.bezelStyle = .rounded
+        settings.isBordered = false
+        settings.wantsLayer = true
+        settings.layer?.cornerRadius = 14
+        settings.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.34, blue: 0.72, alpha: 1).cgColor
+        settings.contentTintColor = .white
+        settings.attributedTitle = NSAttributedString(string: "设置", attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white
+        ])
+        settings.frame = NSRect(x: 204, y: 660, width: 70, height: 28)
+        settings.autoresizingMask = .minYMargin
+        settings.toolTip = "定时清理开发缓存和查看日志"
+        settings.setAccessibilityIdentifier("dashboard-settings")
+        dashboardContent.addSubview(settings)
         let subtitle = text("勾选显示在状态栏 · 每 2 秒更新", frame: NSRect(x: 14, y: 640, width: 260, height: 16), size: 11, color: .dashboardSecondaryLabel)
         heading.autoresizingMask = .minYMargin
         subtitle.autoresizingMask = .minYMargin
@@ -207,6 +226,74 @@ final class SettingsViewController: NSViewController {
             cards[metric]?.update(snapshot: snapshot, selected: selection.selected.contains(metric), color: color)
         }
         updateSymbolMotion()
+    }
+
+
+    func settingsMenu(status: SMAppService.Status) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector?) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = action != nil
+            return item
+        }
+        let daily = add("每天 04:30 清理开发缓存", #selector(toggleCacheCare))
+        daily.state = status == .enabled ? .on : status == .requiresApproval ? .mixed : .off
+        if status == .requiresApproval {
+            _ = add("允许 StatPeek 在后台运行…", #selector(openLoginSettings))
+        }
+        _ = add("查看上次清理日志…", #selector(showCacheLog))
+        menu.addItem(.separator())
+        _ = add("关注小红书 · ZY的App工坊 ↗", #selector(openProfile))
+        return menu
+    }
+
+    @objc private func showSettings(_ sender: NSButton) {
+        settingsMenu(status: CacheCare.agent.status).popUp(positioning: nil,
+            at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY : 0), in: sender)
+    }
+
+    @objc private func toggleCacheCare() {
+        let status = CacheCare.agent.status
+        let enable = status != .enabled && status != .requiresApproval
+        if enable {
+            let alert = NSAlert()
+            alert.messageText = "每天 04:30 清理开发缓存？"
+            alert.informativeText = "仅移除有已验签新版的真机旧安装缓存和超过 7 天的闲置 Instruments 临时跟踪。对已关机模拟器的重复壁纸和 Codex 重复截图做无损去重，保留原路径。需要 Xcode，访问受限的目录会跳过。退出 StatPeek 后仍按时运行。"
+            alert.addButton(withTitle: "开启")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        do {
+            try CacheCare.setEnabled(enable)
+            if enable && CacheCare.agent.status == .requiresApproval { openLoginSettings() }
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    @objc private func showCacheLog() {
+        if !NSWorkspace.shared.open(CacheCare.log) {
+            let alert = NSAlert()
+            alert.messageText = "暂无可打开的清理日志"
+            alert.informativeText = "首次定时清理结束后会生成日志。"
+            alert.runModal()
+        }
+    }
+
+    @objc private func openProfile() {
+        guard let url = URL(string: "https://www.xiaohongshu.com/user/profile/67d0f7e7000000000e01f57b"),
+              !NSWorkspace.shared.open(url) else { return }
+        let alert = NSAlert()
+        alert.messageText = "无法打开小红书"
+        alert.informativeText = "可在小红书搜索「ZY的App工坊」。"
+        alert.addButton(withTitle: "复制主页链接")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        }
     }
 
     @objc private func cleanup(_ sender: NSButton) {
