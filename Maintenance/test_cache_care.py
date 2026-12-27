@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-import plistlib
 import sys
 import tempfile
 import time
@@ -24,10 +23,8 @@ class MaintenanceTests(unittest.TestCase):
         base = Path(__file__).resolve().parent
         digest = hashlib.sha256((base / "cache_care.py").read_bytes()).hexdigest()
         self.assertIn(digest, (base.parent / "StatPeek/CacheCare.swift").read_text())
-        config = plistlib.loads((base / "com.zyapps.StatPeek.cache-care.plist").read_bytes())
-        self.assertEqual(config["StartCalendarInterval"], {"Hour": 4, "Minute": 30})
-        self.assertEqual(config["ProgramArguments"], ["StatPeek", "--daily-cache-care"])
-        self.assertNotIn("RunAtLoad", config)
+        self.assertNotIn("Contents/Library/LaunchAgents", (base.parent / "project.yml").read_text())
+        self.assertNotIn("SMAppService", (base.parent / "StatPeek/CacheCare.swift").read_text())
 
     def test_apfs_keeps_names_and_separate_inodes(self):
         folder = self.root / "shots"

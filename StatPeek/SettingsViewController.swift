@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
-import ServiceManagement
 
 @MainActor
 final class SettingsViewController: NSViewController {
     static let headerHeight: CGFloat = 64
     static let footerHeight: CGFloat = 44
     static var chromeHeight: CGFloat { headerHeight + footerHeight }
+    var cacheCare: CacheCareSchedule?
     var applicationIcon: NSImage?
     var runCleanup: @MainActor @Sendable () async -> SpaceCleanup.Report = {
         await Task.detached(priority: .userInitiated) { SpaceCleanup.perform() }.value
@@ -229,7 +229,7 @@ final class SettingsViewController: NSViewController {
     }
 
 
-    func settingsMenu(status: SMAppService.Status) -> NSMenu {
+    func settingsMenu(enabled: Bool) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector?) -> NSMenuItem {
@@ -239,10 +239,8 @@ final class SettingsViewController: NSViewController {
             return item
         }
         let daily = add("每天 04:30 清理开发缓存", #selector(toggleCacheCare))
-        daily.state = status == .enabled ? .on : status == .requiresApproval ? .mixed : .off
-        if status == .requiresApproval {
-            _ = add("允许 StatPeek 在后台运行…", #selector(openLoginSettings))
-        }
+        daily.state = enabled ? .on : .off
+        _ = add("仅在 StatPeek 运行时执行，错过后补做", nil)
         _ = add("查看上次清理日志…", #selector(showCacheLog))
         menu.addItem(.separator())
         _ = add("关注小红书 · ZY的App工坊 ↗", #selector(openProfile))
@@ -250,27 +248,22 @@ final class SettingsViewController: NSViewController {
     }
 
     @objc private func showSettings(_ sender: NSButton) {
-        settingsMenu(status: CacheCare.agent.status).popUp(positioning: nil,
+        settingsMenu(enabled: cacheCare?.enabled == true).popUp(positioning: nil,
             at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY : 0), in: sender)
     }
 
     @objc private func toggleCacheCare() {
-        let status = CacheCare.agent.status
-        let enable = status != .enabled && status != .requiresApproval
+        guard let cacheCare else { return }
+        let enable = !cacheCare.enabled
         if enable {
             let alert = NSAlert()
             alert.messageText = "每天 04:30 清理开发缓存？"
-            alert.informativeText = "仅移除有已验签新版的真机旧安装缓存和超过 7 天的闲置 Instruments 临时跟踪。对已关机模拟器的重复壁纸和 Codex 重复截图做无损去重，保留原路径。需要 Xcode，访问受限的目录会跳过。退出 StatPeek 后仍按时运行。"
+            alert.informativeText = "仅移除有已验签新版的真机旧安装缓存和超过 7 天的闲置 Instruments 临时跟踪。对已关机模拟器的重复壁纸和 Codex 重复截图做无损去重，保留原路径。需要 Xcode，访问受限的目录会跳过。首次开启立即执行。退出后暂停，错过的清理会在下次打开或唤醒时补做一次。"
             alert.addButton(withTitle: "开启")
             alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        do {
-            try CacheCare.setEnabled(enable)
-            if enable && CacheCare.agent.status == .requiresApproval { openLoginSettings() }
-        } catch {
-            NSAlert(error: error).runModal()
-        }
+        cacheCare.enabled = enable
     }
 
     @objc private func showCacheLog() {

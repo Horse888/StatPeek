@@ -1,39 +1,111 @@
 import AppKit
 import CryptoKit
-import ServiceManagement
 
-/// The same executable runs without AppKit when launchd starts the daily agent.
+/// Local calendar boundaries, including days with a daylight saving change.
+struct CacheCareWindow {
+    let start: Date
+    let next: Date
+
+    init(now: Date, calendar: Calendar = .current) {
+        let time = DateComponents(hour: 4, minute: 30, second: 0)
+        next = calendar.nextDate(after: now, matching: time, matchingPolicy: .nextTime)!
+        start = calendar.nextDate(after: next, matching: time, matchingPolicy: .nextTime,
+                                  direction: .backward)!
+    }
+
+    func due(lastRun: Date?) -> Bool {
+        guard let lastRun else { return true }
+        return lastRun < start
+    }
+}
+
+@MainActor
+final class CacheCareSchedule: NSObject {
+    private static let enabledKey = "dailyCacheCareEnabled"
+    private static let lastKey = "dailyCacheCareLastRun"
+    private let defaults: UserDefaults
+    private let operation: @Sendable () -> Bool
+    private var timer: Timer?
+    private(set) var running = false
+    private var quitAfterRun = false
+
+    init(defaults: UserDefaults = .standard, operation: @escaping @Sendable () -> Bool = CacheCare.perform) {
+        self.defaults = defaults
+        self.operation = operation
+        super.init()
+    }
+
+    var enabled: Bool {
+        get { defaults.bool(forKey: Self.enabledKey) }
+        set {
+            defaults.set(newValue, forKey: Self.enabledKey)
+            reschedule()
+        }
+    }
+
+    func start() {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(reschedule),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
+        for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(reschedule), name: name, object: nil)
+        }
+        reschedule()
+    }
+
+    /// No polling, no service registration. Repeated wake and time-change notifications coalesce.
+    @objc func reschedule() {
+        timer?.invalidate()
+        timer = nil
+        guard enabled, !quitAfterRun else { return }
+        let now = Date()
+        let window = CacheCareWindow(now: now)
+        let alarm = Timer(fire: window.next, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reschedule() }
+        }
+        alarm.tolerance = 30
+        RunLoop.main.add(alarm, forMode: .common)
+        timer = alarm
+        guard !running, window.due(lastRun: defaults.object(forKey: Self.lastKey) as? Date) else { return }
+        running = true
+        Task { [operation] in
+            let completed = await Task.detached(priority: .background, operation: operation).value
+            if completed { defaults.set(now, forKey: Self.lastKey) }
+            running = false
+            if quitAfterRun { NSApp.reply(toApplicationShouldTerminate: true) }
+        }
+    }
+
+    // Let a running file operation finish before the menu bar process exits.
+    func shouldTerminate() -> NSApplication.TerminateReply {
+        guard running else { return .terminateNow }
+        quitAfterRun = true
+        timer?.invalidate()
+        return .terminateLater
+    }
+}
+
 enum CacheCare {
-    static let label = "com.zyapps.StatPeek.cache-care"
-    static var agent: SMAppService { .agent(plistName: label + ".plist") }
     static var log: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/StatPeek-cache-care.log")
     }
 
-    static func setEnabled(_ enable: Bool) throws {
-        let service = agent
-        switch (enable, service.status) {
-        case (true, .notRegistered), (true, .notFound): try service.register()
-        case (false, .enabled), (false, .requiresApproval): try service.unregister()
-        default: break
-        }
+    static func command(_ arguments: [String]) -> Int32? {
+        if arguments == ["--check-cache-care"] { return (try? run(apply: false)) ?? 1 }
+        // A stale registration from an older installation must never launch the GUI or perform work.
+        if arguments.first == "--daily-cache-care" { return 64 }
+        return nil
     }
 
-    static func command(_ arguments: [String]) -> Int32? {
+    static func perform() -> Bool {
         do {
-            switch arguments {
-            case ["--daily-cache-care"]: return try run(apply: true)
-            case ["--check-cache-care"]: return try run(apply: false)
-            case ["--enable-cache-care"]: try setEnabled(true)
-            case ["--disable-cache-care"]: try setEnabled(false)
-            case ["--cache-care-status"]: break
-            default: return nil
-            }
-            print("Cache care status", agent.status.rawValue)
-            return 0
+            let status = try run(apply: true)
+            if status == 0 { return true }
+            if status == 1 || status == 75 { return false }
+            throw CocoaError(.executableLoad)
         } catch {
-            print("StatPeek", error)
-            return 1
+            let message = "开发缓存维护未完成，无法启动内置工具。请检查应用完整性及 Xcode 安装。\n"
+            try? Data(message.utf8).write(to: log, options: .atomic)
+            return false
         }
     }
 
@@ -48,6 +120,7 @@ enum CacheCare {
         defer { try? lock.close() }
         guard flock(lock.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else { return 75 }
         let process = Process()
+        process.qualityOfService = .background
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.arguments = ["-I", "-B", "-S", "-u", "-X", "utf8", "-"] + (apply ? ["--apply"] : [])
@@ -62,7 +135,7 @@ enum CacheCare {
         try input.fileHandleForWriting.close()
         let result = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
-        FileHandle.standardOutput.write(result)
+        if !apply { FileHandle.standardOutput.write(result) }
         if apply {
             try result.write(to: log, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)

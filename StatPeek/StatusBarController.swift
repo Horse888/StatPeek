@@ -14,8 +14,9 @@ final class StatusBarController: NSObject {
     private var readings: [Metric: String] { snapshot.readings }
     private var timer: Timer?
 
-    override init() {
+    init(cacheCare: CacheCareSchedule) {
         super.init()
+        settings.cacheCare = cacheCare
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(togglePopover)

@@ -1,6 +1,5 @@
 import AppKit
 import XCTest
-import ServiceManagement
 
 final class DashboardTests: XCTestCase {
     @MainActor func testDailyCacheCareDoesNotChangeManualCleanupOrLoginSettings() throws {
@@ -9,21 +8,60 @@ final class DashboardTests: XCTestCase {
         let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "dashboard-settings" } as? NSButton)
         XCTAssertTrue(button.isEnabled)
         XCTAssertNotNil(button.action)
-        XCTAssertEqual(controller.settingsMenu(status: .notRegistered).items.first?.state, .off)
-        let enabled = controller.settingsMenu(status: .enabled)
+        XCTAssertEqual(controller.settingsMenu(enabled: false).items.first?.state, .off)
+        let enabled = controller.settingsMenu(enabled: true)
         XCTAssertEqual(enabled.items.first?.state, .on)
         XCTAssertEqual(enabled.items.first?.title, "每天 04:30 清理开发缓存")
         XCTAssertNotNil(enabled.item(withTitle: "查看上次清理日志…"))
         XCTAssertTrue(enabled.items.last?.title.contains("ZY的App工坊") == true)
-        let pending = controller.settingsMenu(status: .requiresApproval)
-        XCTAssertEqual(pending.items.first?.state, .mixed)
-        XCTAssertNotNil(pending.item(withTitle: "允许 StatPeek 在后台运行…"))
+        XCTAssertNotNil(enabled.item(withTitle: "仅在 StatPeek 运行时执行，错过后补做"))
+        XCTAssertNil(enabled.item(withTitle: "允许 StatPeek 在后台运行…"))
+        XCTAssertEqual(CacheCare.command(["--daily-cache-care"]), 64)
         XCTAssertNil(CacheCare.command([]))
-        XCTAssertNil(CacheCare.command(["--daily-cache-care", "/tmp"]))
+        XCTAssertEqual(CacheCare.command(["--daily-cache-care", "/tmp"]), 64)
         for id in ["space-cleanup", "memory-cleanup", "launch-at-login"] {
             let other = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == id } as? NSButton)
             XCTAssertNotEqual(other.action, button.action)
         }
+    }
+
+    func testCareWindowsUseLocal0430AndSkipMissedDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let formatter = ISO8601DateFormatter()
+        let due = try XCTUnwrap(formatter.date(from: "2026-03-08T04:30:00-07:00"))
+        let before = CacheCareWindow(now: due.addingTimeInterval(-1), calendar: calendar)
+        let after = CacheCareWindow(now: due, calendar: calendar)
+        XCTAssertEqual(before.next, due)
+        XCTAssertEqual(after.start, due)
+        XCTAssertEqual(before.next.timeIntervalSince(before.start), 23 * 3600)
+        XCTAssertFalse(before.due(lastRun: before.start))
+        XCTAssertTrue(after.due(lastRun: before.start))
+        XCTAssertTrue(after.due(lastRun: due.addingTimeInterval(-10 * 86400)))
+        XCTAssertFalse(after.due(lastRun: due))
+        XCTAssertFalse(after.due(lastRun: due.addingTimeInterval(5)))
+    }
+
+    @MainActor func testCareOnlyWhenEnabledAndOncePerWindowAcrossLaunches() async throws {
+        let suite = "StatPeek.cache-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let schedule = CacheCareSchedule(defaults: defaults, operation: { true })
+        schedule.reschedule()
+        XCTAssertFalse(schedule.running)
+        schedule.enabled = true
+        XCTAssertTrue(schedule.running)
+        schedule.reschedule()
+        for _ in 0..<100 where schedule.running { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(schedule.running)
+        let restarted = CacheCareSchedule(defaults: defaults, operation: { true })
+        XCTAssertTrue(restarted.enabled)
+        restarted.reschedule()
+        XCTAssertFalse(restarted.running)
+        XCTAssertEqual(restarted.shouldTerminate(), .terminateNow)
+        restarted.enabled = false
+        schedule.reschedule()
+        XCTAssertFalse(schedule.enabled)
     }
 
     func testMoleCleanupUsesOneNoninteractiveCleanAndReportsMeasuredDelta() throws {

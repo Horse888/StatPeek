@@ -29,7 +29,7 @@ A compact macOS menu bar monitor. Selected metrics appear in two rows of colored
 
 ## 每日开发缓存维护
 
-在面板右上角打开「设置」，勾选「每天 04:30 清理开发缓存」。新安装默认关闭，取消勾选可注销任务。macOS 在当前用户登录后按本机时间调度，StatPeek 菜单栏和 Codex 都可以退出。此功能独立于开机启动、Mole 和手动内存清理。需要本机 Xcode 工具链和 APFS。
+在面板右上角打开「设置」，勾选「每天 04:30 清理开发缓存」。新安装默认关闭。首次开启立即检查。之后仅在 StatPeek 运行时按本机时间执行，错过 04:30 会在下次打开或唤醒时补做一次。完成后到下一个 04:30 前不会重复扫描。退出后不会被系统重新唤起，清理中退出会等待当次操作完成。无需运行 Codex。此功能独立于开机启动、Mole 和手动内存清理。需要本机 Xcode 工具链和 APFS。
 
 | 对象 | 自动处理范围 |
 | --- | --- |
@@ -38,11 +38,11 @@ A compact macOS menu bar monitor. Selected metrics appear in two rows of colored
 | Instruments | 仅系统临时目录下格式匹配、闲置超过 7 天的跟踪文件。保留 .trace 报告。 |
 | Codex 截图 | 在 `~/.codex/visualizations` 和 `~/Documents/Codex` 各自目录内检查静置超过 24 小时且不小于 256 KiB 的 PNG、JPEG 和 WebP。用 APFS 写时复制去重，保留路径，修改一份不会影响其他副本。 |
 
-可在「设置」查看上次运行日志，路径为 `~/Library/Logs/StatPeek-cache-care.log`。未授权的目录会跳过，其他检查继续。若后台任务被禁用，可在系统「登录项与扩展」中管理。若日志提示访问受限，请核对「隐私与安全性」中 StatPeek 的文件夹授权。macOS 27.3 及以上优先按 [Apple 的文件夹授权说明](https://support.apple.com/en-us/149699) 选择所需目录。真机旧安装缓存位于 `~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas`，文稿截图位于 `~/Documents/Codex`。如果只授权部分文件夹，系统会在「文件与文件夹」中显示授权结果。
+可在「设置」查看上次运行日志，路径为 `~/Library/Logs/StatPeek-cache-care.log`。未授权的目录会跳过，其他检查继续。取消勾选即可停止后续自动检查。若日志提示访问受限，请核对「隐私与安全性」中 StatPeek 的文件夹授权。macOS 27.3 及以上优先按 [Apple 的文件夹授权说明](https://support.apple.com/en-us/149699) 选择所需目录。真机旧安装缓存位于 `~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas`，文稿截图位于 `~/Documents/Codex`。如果只授权部分文件夹，系统会在「文件与文件夹」中显示授权结果。
 
 完全磁盘访问权限覆盖整个应用以及它启动的工具。开启前请确认信任本机安装及手动清理所使用的 Mole。重签名后请复核系统授权。
 
-运行 `/usr/bin/python3 -I -B -S Maintenance/test_cache_care.py` 可验证隔离样例与脚本摘要。安装后用 `~/Applications/StatPeek.app/Contents/MacOS/StatPeek --check-cache-care` 进行只读检查。终端和后台的权限可能不同，请以实际任务日志为准。
+运行 `/usr/bin/python3 -I -B -S Maintenance/test_cache_care.py` 可验证隔离样例与脚本摘要。安装后用 `~/Applications/StatPeek.app/Contents/MacOS/StatPeek --check-cache-care` 进行只读检查。终端和菜单栏应用的权限可能不同，请以实际运行日志为准。
 
 ## 构建与运行
 

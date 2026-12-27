@@ -42,7 +42,6 @@
 		90FEA1D3A8592659CD57EC25 /* SystemSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B06949D180EDCD56C44FC9B5 /* SystemSampler.swift */; };
 		91CB1DD5E6A819BB1A7E3D10 /* MetricSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8D23165BEAD66738A4218DB /* MetricSelection.swift */; };
 		9261E6464E4B52A0A09FD0EE /* Charts.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2575D6FDEC2236B9E18BE03F /* Charts.framework */; };
-		95E174F02CB82F994746863B /* com.zyapps.StatPeek.cache-care.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = E391634E97495B79FE36EAF4 /* com.zyapps.StatPeek.cache-care.plist */; };
 		973E5998A2EAAE66EC49CFFF /* Metrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39C8B3C0CA4BEDA467302EFF /* Metrics.swift */; };
 		9C52BBFA23FC20503B04ED26 /* StatusStripText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 628C413274D2CDDCBC313E1C /* StatusStripText.swift */; };
 		9E9AD4DAF41B9A9A57456FBA /* MetricSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8D23165BEAD66738A4218DB /* MetricSelection.swift */; };
@@ -62,19 +61,6 @@
 		F3F517AF36DA6E64C330B43E /* DiskHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AFC7B743FB841FAEA3DFDF /* DiskHistoryStore.swift */; };
 		F87056D02417F20633333104 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1E825A590F2CD477E4024CD /* SwiftUI.framework */; };
 /* End PBXBuildFile section */
-
-/* Begin PBXCopyFilesBuildPhase section */
-		0483AD46E0C69FAA977E8782 /* CopyFiles */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = Contents/Library/LaunchAgents;
-			dstSubfolderSpec = 1;
-			files = (
-				95E174F02CB82F994746863B /* com.zyapps.StatPeek.cache-care.plist in CopyFiles */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		01831CAFA6F23EB98B3613C0 /* DashboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardTests.swift; sourceTree = "<group>"; };
@@ -109,7 +95,6 @@
 		C1E825A590F2CD477E4024CD /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		D8D23165BEAD66738A4218DB /* MetricSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricSelection.swift; sourceTree = "<group>"; };
 		D9CC245F21AAC60844976758 /* ServiceManagement.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ServiceManagement.framework; path = System/Library/Frameworks/ServiceManagement.framework; sourceTree = SDKROOT; };
-		E391634E97495B79FE36EAF4 /* com.zyapps.StatPeek.cache-care.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "com.zyapps.StatPeek.cache-care.plist"; sourceTree = "<group>"; };
 		E6D8F607A7BBFBB45DFE0FC1 /* StatusStripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStripView.swift; sourceTree = "<group>"; };
 		EEEFE6286F25CE5FD679FA24 /* StatPeekTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatPeekTests.swift; sourceTree = "<group>"; };
 		FC110A4D9D8B4547863CD606 /* DiskHistoryPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskHistoryPanelTests.swift; sourceTree = "<group>"; };
@@ -180,7 +165,6 @@
 			isa = PBXGroup;
 			children = (
 				46BE03A1006F3C5C62DA7D27 /* cache_care.py */,
-				E391634E97495B79FE36EAF4 /* com.zyapps.StatPeek.cache-care.plist */,
 			);
 			path = Maintenance;
 			sourceTree = "<group>";
@@ -235,7 +219,6 @@
 			buildPhases = (
 				C2F4B515E0F36E8327F3B7B6 /* Sources */,
 				5D0A2B69A70E3043B16F870F /* Resources */,
-				0483AD46E0C69FAA977E8782 /* CopyFiles */,
 				C046BF1CADCBD1DAED0A6514 /* Frameworks */,
 			);
 			buildRules = (
@@ -486,7 +469,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 46;
+				CURRENT_PROJECT_VERSION = 47;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -554,7 +537,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 46;
+				CURRENT_PROJECT_VERSION = 47;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

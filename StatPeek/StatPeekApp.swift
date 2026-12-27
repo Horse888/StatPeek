@@ -14,9 +14,15 @@ enum StatPeekApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let cacheCare = CacheCareSchedule()
     private var controller: StatusBarController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        controller = StatusBarController()
+        controller = StatusBarController(cacheCare: cacheCare)
+        cacheCare.start()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        cacheCare.shouldTerminate()
     }
 }
