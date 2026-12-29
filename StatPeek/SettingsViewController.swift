@@ -9,6 +9,7 @@ final class SettingsViewController: NSViewController {
     var cacheCare: CacheCareSchedule?
     var applicationIcon: NSImage?
     var scanDisk: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().scan() }
+    var scanQuick: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().quickScan() }
     var scanBothWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan(includeExternal: true) }
     var scanWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan() }
     var runCleanup: @MainActor @Sendable (DiskCleanup.Plan) async -> SpaceCleanup.Report = { plan in
@@ -89,8 +90,6 @@ final class SettingsViewController: NSViewController {
             card.cleanupButton?.tag = index
             card.cleanupButton?.target = self
             card.cleanupButton?.action = #selector(cleanup(_:))
-            card.moleButton?.target = self
-            card.moleButton?.action = #selector(showReview(_:))
             card.detailsButton?.target = self
             card.detailsButton?.action = #selector(showReview(_:))
             card.toggle.tag = index
@@ -299,7 +298,6 @@ final class SettingsViewController: NSViewController {
               let card = cards[.disk] else { return }
         plan = nil
         checked = false
-        card.moleButton?.isEnabled = false
         card.setResult("正在检查…")
         card.cleanupStatus.toolTip = nil
         card.setCleanupEnabled(false)
@@ -328,8 +326,8 @@ final class SettingsViewController: NSViewController {
             let exceptions = local.filter(\.needsException).count
             if result.partial && local.isEmpty {
                 card.cleanupStatus.stringValue = "内置盘检查不完整"
-            } else if result.mole == nil && local.isEmpty {
-                card.cleanupStatus.stringValue = "内置盘快查无候选"
+            } else if result.source == .panel && local.isEmpty {
+                card.cleanupStatus.stringValue = "点击快扫内置盘"
             } else {
                 let prefix = result.partial ? "内置盘部分" : "内置盘可选"
                 card.cleanupStatus.stringValue = "\(prefix) · \(result.internalAmount)"
@@ -342,15 +340,15 @@ final class SettingsViewController: NSViewController {
         self.updateActions()
     }
 
-    private func startMole(_ content: CleanupReview) {
+    private func startScan(_ content: CleanupReview, quick: Bool) {
         guard !busy, inspection == nil, review.isShown, review.contentViewController === content,
               let card = cards[.disk] else { return }
-        let scanWithMole = content.external ? scanBothWithMole : self.scanWithMole
-        content.update(plan: nil, scanning: true)
-        card.setResult("Mole 扫描中…")
+        let operation = quick ? scanQuick : (content.external ? scanBothWithMole : scanWithMole)
+        content.update(plan: nil, scanning: true, quick: quick)
+        card.setResult(quick ? "快扫内置盘…" : "Mole 扫描中…")
         card.cleanupStatus.toolTip = nil
-        inspection = Task { [weak self, weak content, scanWithMole] in
-            let task = Task.detached(priority: .utility, operation: scanWithMole)
+        inspection = Task { [weak self, weak content, operation] in
+            let task = Task.detached(priority: .utility, operation: operation)
             let result = await withTaskCancellationHandler {
                 await task.result
             } onCancel: { task.cancel() }
@@ -366,14 +364,15 @@ final class SettingsViewController: NSViewController {
                 content.update(plan: plan)
             case .failure(let error):
                 let reason = (error as? MolePreview.Failure) ?? .incomplete
-                self.publish(nil, card: card, failure: reason.message)
-                content.update(plan: nil, failure: reason.message)
+                let message = quick ? "无法核实扫描范围或保护名单。请检查目录权限与配置后重试。" : reason.message
+                self.publish(nil, card: card, failure: message)
+                content.update(plan: nil, failure: message, quick: quick)
             }
         }
         updateActions()
     }
 
-    private func stopMole(_ content: CleanupReview) {
+    private func stopScan(_ content: CleanupReview) {
         guard review.contentViewController === content, let card = cards[.disk] else { return }
         inspection?.cancel()
         inspection = nil
@@ -391,29 +390,24 @@ final class SettingsViewController: NSViewController {
 
     private func updateActions() {
         cards[.memory]?.setCleanupEnabled(!busy && inspection == nil)
-        cards[.disk]?.setCleanupEnabled(!busy && inspection == nil && plan?.internalItems.isEmpty == false)
+        cards[.disk]?.setCleanupEnabled(!busy && inspection == nil && plan != nil)
         cards[.disk]?.detailsButton?.isEnabled = !busy && inspection == nil
-        let offerMole = plan?.internalItems.isEmpty == true
-        cards[.disk]?.cleanupButton?.isHidden = offerMole
-        cards[.disk]?.moleButton?.isHidden = !offerMole
-        cards[.disk]?.moleButton?.isEnabled = offerMole && !busy && inspection == nil
     }
 
     @objc private func showReview(_ sender: NSButton) {
         guard !busy, inspection == nil, sender.isEnabled, let anchor = cards[.disk]?.detailsButton else { return }
         if review.isShown { review.close(); return }
-        let deep = sender === cards[.disk]?.moleButton
-        if !deep && (!checked || plan?.expired == true) { inspectDisk(showDetails: true); return }
+        let quick = sender === cards[.disk]?.cleanupButton && (plan?.source != .quick || plan?.expired == true)
+        if !quick && (!checked || plan?.expired == true) { inspectDisk(showDetails: true); return }
         let content = CleanupReview(plan: plan, failure: previewFailure)
         content.onDeepScan = { [weak self, weak content] in
-            if let content { self?.startMole(content) }
+            if let content { self?.startScan(content, quick: false) }
         }
         content.onStop = { [weak self, weak content] in
-            if let content { self?.stopMole(content) }
+            if let content { self?.stopScan(content) }
         }
-        content.onRescan = { [weak self] in
-            self?.review.close()
-            self?.inspectDisk(force: true, showDetails: true)
+        content.onRescan = { [weak self, weak content] in
+            if let content { self?.startScan(content, quick: true) }
         }
         content.onCancel = { [weak self] in self?.review.close() }
         content.onConfirm = { [weak self, weak content] plan in
@@ -427,7 +421,7 @@ final class SettingsViewController: NSViewController {
         review.animates = false
         review.contentViewController = content
         review.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
-        if deep { startMole(content) }
+        if quick { startScan(content, quick: true) }
     }
 
     @objc private func cleanup(_ sender: NSButton) {
@@ -525,7 +519,6 @@ private final class MetricCardView: DashboardCardView {
     private let titleLabel: NSTextField
     let cleanupStatus = NSTextField(labelWithString: "")
     private(set) var cleanupButton: NSButton?
-    private(set) var moleButton: NSButton?
     private(set) var detailsButton: NSButton?
     private var renderedColor: MetricColor?
 
@@ -577,19 +570,11 @@ private final class MetricCardView: DashboardCardView {
         contentView?.addSubview(detail)
         if metric == .disk || metric == .memory {
             let disk = metric == .disk
-            let button = NSButton.capsule("一键清理", symbol: disk ? "sparkles" : "bolt.fill",
+            let button = NSButton.capsule(disk ? "快速清理" : "一键清理", symbol: disk ? "sparkles" : "bolt.fill",
                                           frame: NSRect(x: 188, y: 10, width: 108, height: 32),
                                           tint: disk ? .systemBlue : .systemPurple)
             cleanupButton = button
             if disk {
-                let mole = NSButton.capsule("深度扫描", symbol: "sparkle.magnifyingglass", frame: button.frame, tint: .systemBlue)
-                mole.isHidden = true
-                mole.isEnabled = false
-                mole.setAccessibilityIdentifier("mole-start")
-                mole.setAccessibilityLabel("使用 Mole 深度扫描")
-                mole.toolTip = "使用 Mole 只读预扫描，查看可清理文件和目录占用"
-                contentView?.addSubview(mole)
-                moleButton = mole
                 let info = NSButton.capsule("", symbol: "info.circle", frame: NSRect(x: 148, y: 11, width: 32, height: 30))
                 info.toolTip = "查看清理范围与影响，或使用 Mole 深度扫描"
                 info.setAccessibilityLabel(info.toolTip)
@@ -601,8 +586,8 @@ private final class MetricCardView: DashboardCardView {
                 divider.boxType = .separator
                 contentView?.addSubview(divider)
             }
-            button.toolTip = disk ? "核对待清理文件并确认" : "授权回收文件缓存占用的内存"
-            button.setAccessibilityLabel(metric == .disk ? "一键清理磁盘空间" : "一键清理内存")
+            button.toolTip = disk ? "快速检查内置盘缓存，逐项勾选后再确认" : "授权回收文件缓存占用的内存"
+            button.setAccessibilityLabel(metric == .disk ? "快速清理内置盘" : "一键清理内存")
             button.setAccessibilityHelp(button.toolTip)
             button.setAccessibilityIdentifier(metric == .disk ? "space-cleanup" : "memory-cleanup")
             cleanupStatus.stringValue = disk ? "尚未检查" : "回收文件缓存占用的内存"

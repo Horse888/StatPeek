@@ -89,10 +89,13 @@ final class DashboardTests: XCTestCase {
                          visibleFrame: screen, activate: false)
         defer { presenter.close() }
         settings.scanDisk = { try DiskCleanup(home: home).scan(now: .now.addingTimeInterval(31 * 86400)) }
+        settings.scanQuick = { try DiskCleanup(home: home).quickScan(now: .now.addingTimeInterval(31 * 86400)) }
         var count = 0
         settings.runCleanup = { plan in
             count += 1
             XCTAssertEqual(plan.items.count, 1)
+            XCTAssertEqual(plan.source, .quick)
+            XCTAssertTrue(plan.selectionConfirmed)
             return SpaceCleanup.Report(delta: 468_000_000, seconds: 7.1, outcome: .completed)
         }
         let views = descendants(settings.view)
@@ -107,6 +110,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(count, 0)
         let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: { $0.isVisible }))
         child.ignoresMouseEvents = true
+        for _ in 0..<300 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(descendants(child.contentView!).contains { $0.accessibilityIdentifier() == "cleanup-item" })
+        let category = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "quick-category" } as? NSButton)
+        XCTAssertTrue(category.sendAction(category.action, to: category.target))
         let confirm = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "confirm-cleanup" } as? NSButton)
         XCTAssertFalse(confirm.isEnabled)
         let toggle = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "cleanup-item" } as? NSButton)
@@ -129,7 +136,7 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
-    func testMoleFromEmptyCardShowsNewPlanAndRequiresConfirmation() async throws {
+    func testMoleFromDetailsShowsNewPlanAndRequiresConfirmation() async throws {
         let home = try isolatedCleanupHome()
         let root = home.appendingPathComponent(DiskCleanup.Kind.metadata.directory)
         let file = root.appendingPathComponent(String(repeating: "f", count: 32) + ".json")
@@ -159,16 +166,16 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(button.isEnabled)
             XCTAssertTrue(button.sendAction(button.action, to: button.target))
         }
-        let start = try button(settings.view, "mole-start")
         let action = try button(settings.view, "space-cleanup")
         let info = try button(settings.view, "cleanup-details")
         settings.inspectDisk()
-        for _ in 0..<200 where !start.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(start.isHidden)
-        press(start)
+        for _ in 0..<200 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(info.isHidden)
+        press(info)
         let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: \.isVisible))
         child.ignoresMouseEvents = true
         let view = try XCTUnwrap(child.contentView)
+        press(try button(view, "mole-preview"))
         for _ in 0..<200 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(try button(view, "confirm-cleanup").isEnabled)
         XCTAssertTrue(descendants(view).contains { ($0 as? NSTextField)?.stringValue.contains("Homebrew") == true })
@@ -222,16 +229,55 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(toggle.sendAction(toggle.action, to: toggle.target))
         let first = try button("confirm-cleanup")
         XCTAssertTrue(first.sendAction(first.action, to: first.target))
-        XCTAssertEqual(review.reviewedSelection?.exceptionsConfirmed, false)
+        XCTAssertEqual(review.reviewedSelection?.selectionConfirmed, false)
         XCTAssertTrue(confirmed.isEmpty)
         let second = try button("confirm-cleanup")
         XCTAssertEqual(second.title, "放行并清理")
         XCTAssertTrue(second.sendAction(second.action, to: second.target))
         XCTAssertTrue(second.sendAction(second.action, to: second.target))
         XCTAssertEqual(confirmed.count, 1)
-        XCTAssertEqual(confirmed.first?.exceptionsConfirmed, true)
+        XCTAssertEqual(confirmed.first?.selectionConfirmed, true)
         XCTAssertEqual(confirmed.first?.items.map(\.name), [key + "-a"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(key + "-a").path))
+    }
+
+    @MainActor
+    func testQuickGroupsOnlyNavigateAndKeepIndividualChoices() throws {
+        let home = try isolatedCleanupHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let files: [(DiskCleanup.Kind, String)] = [(.simulator, "CoreSimulator.prev.log"), (.npm, "2026-01-12T11_10_01_345Z-debug-1.log")]
+        for (kind, name) in files {
+            let folder = home.appendingPathComponent(kind.directory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(repeating: 1, count: 8192).write(to: folder.appendingPathComponent(name))
+        }
+        let plan = try DiskCleanup(home: home).quickScan(now: .now.addingTimeInterval(31 * 86400))
+        let review = CleanupReview(plan: plan)
+        func buttons(_ id: String) -> [NSButton] {
+            descendants(review.view).compactMap { $0 as? NSButton }.filter { $0.accessibilityIdentifier() == id }
+        }
+        func press(_ id: String, _ index: Int = 0) throws {
+            let control = try XCTUnwrap(buttons(id).dropFirst(index).first)
+            XCTAssertTrue(control.isEnabled && control.sendAction(control.action, to: control.target))
+        }
+        for i in 0...1 {
+            XCTAssertEqual(buttons("quick-category").count, 2)
+            try press("quick-category", i)
+            XCTAssertEqual(buttons("cleanup-item").count, 1)
+            let check = try XCTUnwrap(buttons("cleanup-item").first)
+            XCTAssertEqual(check.state, .off)
+            check.state = .on
+            try press("cleanup-item")
+            try press("rescan-cleanup")
+        }
+        try press("confirm-cleanup")
+        XCTAssertEqual(review.reviewedSelection?.items.count, 2)
+        XCTAssertEqual(review.reviewedSelection?.selectionConfirmed, false)
+        try press("rescan-cleanup")
+        try press("quick-category")
+        XCTAssertEqual(buttons("cleanup-item").first?.state, .on)
+        review.update(plan: plan)
+        XCTAssertEqual(buttons("confirm-cleanup").first?.isEnabled, false)
     }
 
     @MainActor
@@ -278,7 +324,7 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
-    func testDismissStopsMoleAndKeepsQuickResult() async throws {
+    func testDismissStopsManualScansAndKeepsPanelResult() async throws {
         let settings = SettingsViewController()
         let presenter = DashboardPresentationController(contentViewController: settings, observesOutsideEvents: false)
         presenter.panel.ignoresMouseEvents = true
@@ -289,9 +335,10 @@ final class DashboardTests: XCTestCase {
         settings.scanDisk = { .init(items: [], unavailable: [], protected: []) }
         settings.inspectDisk()
         let views = descendants(settings.view)
-        let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "mole-start" } as? NSButton)
+        let button = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "cleanup-details" } as? NSButton)
         for _ in 0..<200 where !button.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        for viaClose in [true, false] {
+        let quick = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
+        for (native, viaClose) in [(true, true), (false, true), (true, false), (false, false)] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sleep")
             process.arguments = ["10"]
@@ -299,12 +346,18 @@ final class DashboardTests: XCTestCase {
                 try MolePreview.waitForPreview(process, timeout: 3)
                 throw MolePreview.Failure.incomplete
             }
-            XCTAssertTrue(button.sendAction(button.action, to: button.target))
+            settings.scanQuick = settings.scanWithMole
+            let trigger = native ? quick : button
+            XCTAssertTrue(trigger.sendAction(trigger.action, to: trigger.target))
+            let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: \.isVisible))
+            child.ignoresMouseEvents = true
+            if !native {
+                let deep = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "mole-preview" } as? NSButton)
+                XCTAssertTrue(deep.sendAction(deep.action, to: deep.target))
+            }
             for _ in 0..<100 where !process.isRunning { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertTrue(process.isRunning)
             XCTAssertFalse(button.isEnabled)
-            let child = try XCTUnwrap(presenter.panel.childWindows?.first(where: \.isVisible))
-            child.ignoresMouseEvents = true
             if viaClose { presenter.panel.cancelOperation(nil) }
             else {
                 let stop = try XCTUnwrap(descendants(child.contentView!).first { $0.accessibilityIdentifier() == "mole-preview" } as? NSButton)
@@ -316,12 +369,12 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(process.isRunning)
             XCTAssertTrue(button.isEnabled)
             XCTAssertTrue(presenter.panel.isVisible)
-            XCTAssertTrue(views.contains { ($0 as? NSTextField)?.stringValue == "内置盘快查无候选" })
+            XCTAssertTrue(views.contains { ($0 as? NSTextField)?.stringValue == "点击快扫内置盘" })
         }
     }
 
     @MainActor
-    func testFailedScanAndEmptyScanDisableDeletion() async throws {
+    func testEmptyPanelEnablesManualScanButFailedPanelRequiresRetry() async throws {
         let settings = SettingsViewController()
         let views = descendants(settings.view)
         let disk = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "space-cleanup" } as? NSButton)
@@ -339,9 +392,9 @@ final class DashboardTests: XCTestCase {
             }
             settings.inspectDisk(force: true)
             for _ in 0..<100 where !info.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertFalse(disk.isEnabled)
+            XCTAssertEqual(disk.isEnabled, !fail)
             XCTAssertTrue(info.isEnabled)
-            XCTAssertEqual(label.stringValue, fail ? "检查失败" : "内置盘快查无候选")
+            XCTAssertEqual(label.stringValue, fail ? "检查失败" : "点击快扫内置盘")
         }
     }
 

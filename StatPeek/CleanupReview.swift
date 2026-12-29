@@ -19,9 +19,15 @@ extension NSButton {
             button.bezelStyle = .rounded
         }
         if !title.isEmpty {
+            // Glass may otherwise resolve the attributed foreground in the
+            // appearance of the window that created this button.
+            let text = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return dark ? .white : .black
+            }
             button.attributedTitle = NSAttributedString(string: title, attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: symbol == "trash" ? NSColor.systemRed : .labelColor
+                .foregroundColor: symbol == "trash" ? NSColor.systemRed : text
             ])
         }
         button.frame = frame
@@ -44,6 +50,9 @@ private final class ReviewList: NSView {
 final class CleanupReview: NSViewController {
     private(set) var plan: DiskCleanup.Plan?
     private var scanning = false
+    private var quickRequest = false
+    private var category: Category?
+    private var categoryPage = 0
     private var failure: String?
     private(set) var external = false
     private var externalPending: Bool { external && plan?.includesExternal == false }
@@ -79,7 +88,9 @@ final class CleanupReview: NSViewController {
         confirming = false
     }
 
-    func update(plan: DiskCleanup.Plan?, scanning: Bool = false, failure: String? = nil) {
+    func update(plan: DiskCleanup.Plan?, scanning: Bool = false, failure: String? = nil, quick: Bool = false) {
+        quickRequest = quick
+        if quick || plan?.source == .quick { external = false }
         self.plan = plan
         self.scanning = scanning
         self.failure = failure
@@ -87,6 +98,9 @@ final class CleanupReview: NSViewController {
     }
 
     private func reset() {
+        categories.removeAll()
+        category = nil
+        categoryPage = 0
         selected.removeAll()
         confirming = false
         page = 0
@@ -117,6 +131,84 @@ final class CleanupReview: NSViewController {
         return b
     }
 
+    private struct Category {
+        struct Key: Hashable {
+            let kind: DiskCleanup.Kind
+            let project: URL?
+            let protected: Bool
+        }
+        let indices: IndexSet
+        let bytes: Int64
+        let title: String
+        let symbol: String
+        let impact: String
+    }
+
+    private var categories = [Category]()
+
+    private func groups(_ plan: DiskCleanup.Plan) -> [Category] {
+        let grouped = Dictionary(grouping: plan.items.indices) { index in
+            let item = plan.items[index]
+            return Category.Key(kind: item.kind, project: item.kind.project ? item.base : nil,
+                                protected: item.needsException)
+        }
+        let result = grouped.values.map { indices -> Category in
+            let first = plan.items[indices[0]]
+            let symbol: String = switch first.kind {
+            case .flutter: "hammer.fill"
+            case .python, .ruff, .go: "chevron.left.forwardslash.chevron.right"
+            case .simulator, .npm: "doc.text"
+            default: "shippingbox"
+            }
+            let note = first.needsException ? "保护名单 · 需确认放行" :
+                first.kind.needsReview ? "需复核 · 删除后无法恢复" : "可重建"
+            return Category(indices: IndexSet(indices), bytes: indices.reduce(0) { $0 + plan.items[$1].bytes },
+                            title: first.title, symbol: symbol, impact: note)
+        }
+        return result.sorted { $0.bytes == $1.bytes ? ($0.indices.first ?? 0) < ($1.indices.first ?? 0) : $0.bytes > $1.bytes }
+    }
+
+    // The row only navigates. It cannot select a group of files.
+    private func addCategory(_ value: Category, index: Int, at y: CGFloat, in list: NSView) {
+        let count = value.indices.intersection(selected).count
+        let size = DiskFormatter.format(bytes: value.bytes) + "B"
+        let subtitle = "\(value.indices.count) 项 · " + (count > 0 ? "已选 \(count) 项" : value.impact)
+        let icon = NSImageView(frame: .init(x: 6, y: y + 15, width: 25, height: 25))
+        icon.image = NSImage(systemSymbolName: value.symbol, accessibilityDescription: nil)
+        icon.contentTintColor = count > 0 ? .systemGreen : .controlAccentColor
+        list.addSubview(icon)
+        label(value.title, .init(x: 42, y: y + 6, width: 230, height: 20), 13, .semibold, in: list)
+        label(subtitle, .init(x: 42, y: y + 28, width: 244, height: 18), 11, .regular,
+              count > 0 ? .systemGreen : .secondaryLabelColor, in: list)
+        let amount = label(size, .init(x: 272, y: y + 17, width: 86, height: 20), 13, .medium, in: list)
+        amount.alignment = .right
+        let line = NSBox(frame: .init(x: 42, y: y + 53, width: 338, height: 1))
+        line.boxType = .separator
+        list.addSubview(line)
+        let arrow = NSImageView(frame: .init(x: 365, y: y + 18, width: 14, height: 18))
+        arrow.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        arrow.contentTintColor = .secondaryLabelColor
+        list.addSubview(arrow)
+        let open = NSButton(frame: .init(x: 0, y: y, width: 382, height: 53))
+        open.title = ""
+        open.isBordered = false
+        open.tag = index
+        open.target = self
+        open.action = #selector(openCategory(_:))
+        open.toolTip = value.indices.first.map { plan?.items[$0].path ?? value.title }
+        open.setAccessibilityIdentifier("quick-category")
+        open.setAccessibilityLabel([value.title, subtitle, size, "查看文件"].joined(separator: "，"))
+        list.addSubview(open)
+    }
+
+    @objc private func openCategory(_ sender: NSButton) {
+        guard !confirming, !scanning, sender.isDescendant(of: view), categories.indices.contains(sender.tag) else { return }
+        category = categories[sender.tag]
+        categoryPage = page
+        page = 0
+        render()
+    }
+
     private struct Row {
         let group: String
         let title: String
@@ -124,12 +216,23 @@ final class CleanupReview: NSViewController {
         let amount: String
         let effect: String
         var index: Int?
+        var categoryIndex: Int?
     }
 
     private func rows(_ plan: DiskCleanup.Plan) -> [Row] {
         var rows = [Row]()
+        categories = []
+        let overview = plan.source == .quick && !external && !confirming && category == nil
+        if overview {
+            categories = groups(plan)
+            for index in categories.indices {
+                rows.append(Row(group: "按占用排序 · 点开查看文件", title: categories[index].title, path: "",
+                                amount: "", effect: "", categoryIndex: index))
+            }
+        }
         let visible = plan.items.enumerated().filter {
-            $0.element.volume.external == external && (!confirming || selected.contains($0.offset))
+            !overview && $0.element.volume.external == external &&
+                (confirming ? selected.contains($0.offset) : category?.indices.contains($0.offset) ?? true)
         }
         let exceptions = visible.filter(\.element.needsException)
         let total = exceptions.reduce(Int64.zero) { $0 + $1.element.bytes }
@@ -146,12 +249,12 @@ final class CleanupReview: NSViewController {
                                 effect: item.effect, index: index))
             }
         }
-        guard !confirming else { return rows }
+        guard !confirming && category == nil else { return rows }
         for note in plan.notes where note.volume.external == external {
             rows.append(Row(group: note.group, title: note.title, path: note.path,
                             amount: note.amount, effect: note.reason))
         }
-        if !external && plan.mole == nil {
+        if !external && plan.source != .mole {
             for kind in DiskCleanup.Kind.allCases where !kind.project &&
                 (plan.unavailable.contains(kind) || plan.protected.contains(kind)) {
                 rows.append(Row(group: "未纳入", title: kind.rawValue, path: "~/" + kind.directory,
@@ -167,11 +270,11 @@ final class CleanupReview: NSViewController {
         let hasExceptions = plan?.items.enumerated().contains {
             $0.element.volume.external == external && $0.element.needsException && (!confirming || selected.contains($0.offset))
         } == true
-        let headline = confirming ? (hasExceptions ? "确认本次放行" : "确认所选文件") : scanning ? "正在预扫描…" :
-            failure != nil ? "深度扫描未完成" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
+        let headline = confirming ? (hasExceptions ? "确认本次放行" : "确认所选文件") : scanning ? (quickRequest ? "正在快速检查…" : "正在预扫描…") :
+            failure != nil ? "扫描未完成" : plan?.source == .quick ? "快速清理" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
         label(headline, .init(x: 18, y: 466, width: 212, height: 26), 17, .semibold)
         if !confirming {
-            button(scanning ? "停止扫描" : external ? "同时扫描两盘" : "深扫内置盘", scanning ? "stop.circle" : "sparkle.magnifyingglass",
+            button(scanning ? "停止扫描" : external ? "同时扫描两盘" : "Mole 深扫内置盘", scanning ? "stop.circle" : "sparkle.magnifyingglass",
                    "mole-preview", #selector(deepScan), 258, 462, 158)
         }
         let volumes = NSSegmentedControl(labels: ["内置盘", "外接盘"], trackingMode: .selectOne,
@@ -208,6 +311,11 @@ final class CleanupReview: NSViewController {
                 let color: NSColor = row.index == nil ? .secondaryLabelColor : last == "可重建" ? .systemGreen : .systemOrange
                 label(last, .init(x: 4, y: y + 5, width: 370, height: 20), 12, .semibold, color, in: list)
                 y += 30
+            }
+            if let index = row.categoryIndex {
+                addCategory(categories[index], index: index, at: y, in: list)
+                y += 54
+                continue
             }
             if let index = row.index, !confirming {
                 let toggle = NSButton(checkboxWithTitle: "", target: self, action: #selector(selectItem(_:)))
@@ -268,8 +376,9 @@ final class CleanupReview: NSViewController {
             label("\(page + 1) / \(pages)", .init(x: 307, y: 80, width: 72, height: 20)).alignment = .center
             button("", "chevron.right", "next-page", #selector(nextPage), 379, 76, 36).isEnabled = page + 1 < pages
         }
-        let readOnly = plan?.mole != nil && !all.isEmpty && all.allSatisfy { $0.index == nil }
-        let hint = hasExceptions && confirming ? "将永久删除勾选文件，仅本次放行，Mole 保护名单保持不变。" :
+        let readOnly = !all.isEmpty && all.allSatisfy { $0.index == nil && $0.categoryIndex == nil }
+        let hint = !categories.isEmpty && plan?.partial == false ? "点开分类可查看路径与影响。只清理手动勾选并再次确认的文件。" :
+            hasExceptions && confirming ? "将永久删除勾选文件，仅本次放行，Mole 保护名单保持不变。" :
             hasExceptions ? (plan?.partial == true ? "仅展示部分结果。勾选并确认后仅本次放行，不修改保护名单。" :
                 "独立缓存需 24 小时无变动且未占用。确认仅对本次有效。") :
             confirming ? "将永久删除上列已选文件。占用、变化或受保护的文件会跳过。" :
@@ -278,7 +387,8 @@ final class CleanupReview: NSViewController {
             readOnly ? "此盘仅有受保护或未通过核验的项目。目录与子项占用不累加。" :
             "切换磁盘会清空选择。占用中或已变化的文件会跳过。"
         label(hint, .init(x: 18, y: 56, width: 398, height: 20), 11, .regular, .secondaryLabelColor)
-        button(confirming ? "返回修改" : "快速检查", confirming ? "chevron.backward" : "arrow.clockwise",
+        let back = confirming || category != nil
+        button(confirming ? "返回修改" : category != nil ? "全部分类" : plan?.source == .quick ? "重新快扫" : "快扫内置盘", back ? "chevron.backward" : "arrow.clockwise",
                "rescan-cleanup", #selector(rescanFiles), 14, 14, 111).isEnabled = !scanning
         button("取消", "xmark", "cancel-review", #selector(cancelReview), 190, 14, 82)
         confirm = button(confirming ? (hasExceptions ? "放行并清理" : "确认清理") : "核对所选", confirming ? "trash" : "checklist",
@@ -291,9 +401,11 @@ final class CleanupReview: NSViewController {
         confirm.isEnabled = approval != nil && !scanning
         summary.stringValue = plan?.expired == true ? "清单已过期，请重新检查" : plan == nil ? "" :
             externalPending ? "外接盘尚未扫描" :
+            selected.isEmpty && !categories.isEmpty ? "可选 \(plan?.items.count ?? 0) 项 · 尚未勾选" :
             selected.isEmpty && plan?.mole != nil && plan?.items.contains(where: { $0.volume.external == external }) == false
             ? "仅查看 · \(plan?.notes.filter { $0.volume.external == external }.count ?? 0) 项" :
-            selected.isEmpty && plan?.items.isEmpty == true ? "快查无候选 · 可深扫内置盘" :
+            selected.isEmpty && plan?.partial == true && plan?.items.isEmpty == true ? "检查不完整 · 请重试" :
+            selected.isEmpty && plan?.items.isEmpty == true ? (plan?.source == .panel ? "可快扫内置盘" : "快扫无候选 · 可深扫内置盘") :
             selected.isEmpty ? "尚未勾选 · 请选择要清理的文件" :
             "已选 \(selected.count) 项 · \(approval?.amount ?? "0 B")"
     }
@@ -324,7 +436,15 @@ final class CleanupReview: NSViewController {
     @objc private func deepScan() { if scanning { onStop?() } else { onDeepScan?() } }
     @objc private func cancelReview() { onCancel?() }
     @objc private func rescanFiles() {
-        if confirming { confirming = false; page = 0; render() } else { onRescan?() }
+        if confirming {
+            confirming = false
+            page = 0
+            render()
+        } else if category != nil {
+            category = nil
+            page = categoryPage
+            render()
+        } else { onRescan?() }
     }
     @objc private func confirmFiles(_ sender: NSButton) {
         guard sender === confirm, sender.isEnabled, !scanning else { return }

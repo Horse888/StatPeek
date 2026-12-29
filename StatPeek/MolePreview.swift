@@ -152,6 +152,48 @@ struct MolePreview: Sendable {
                         output: String(decoding: read(output), as: UTF8.self), home: fm.homeDirectoryForCurrentUser)
     }
 
+    // Git and lsof are short, read-only probes. Drain while running to
+    // avoid a full pipe stalling cancellation or forcing a partial result.
+    static func readProbe(_ process: Process, pipe: Pipe, deadline: ContinuousClock.Instant?,
+                          timeout: TimeInterval, statuses: Set<Int32> = [0]) throws -> Data {
+        let end = min(deadline ?? .now.advanced(by: .seconds(timeout)), .now.advanced(by: .seconds(timeout)))
+        try Task.checkCancellation()
+        guard .now < end else { throw Failure.timeout }
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        try process.run()
+        defer {
+            if process.isRunning {
+                stop(process)
+                _ = done.wait(timeout: .now() + .seconds(1))
+            }
+        }
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        var data = Data()
+        while true {
+            try Task.checkCancellation()
+            guard .now < end else { throw Failure.timeout }
+            let ready = poll(&descriptor, 1, 100)
+            if ready < 0 && errno == EINTR { continue }
+            guard ready >= 0 else { throw Failure.incomplete }
+            if ready == 0 { continue }
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0, data.count + count <= 131_072 else { throw Failure.incomplete }
+            if count == 0 { break }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        while done.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+            try Task.checkCancellation()
+            guard .now < end else { throw Failure.timeout }
+        }
+        try Task.checkCancellation()
+        guard process.terminationReason == .exit, statuses.contains(process.terminationStatus) else { throw Failure.incomplete }
+        return data
+    }
+
     /// Process launches a separate process group on macOS. Stop its helpers
     /// too, but never signal the parent application's group.
     static func waitForPreview(_ process: Process, timeout: TimeInterval) throws {

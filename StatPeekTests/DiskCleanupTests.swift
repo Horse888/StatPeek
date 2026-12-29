@@ -27,6 +27,10 @@ final class DiskCleanupTests: XCTestCase {
         return file
     }
 
+    private func confirmAll(_ plan: DiskCleanup.Plan) throws -> DiskCleanup.Plan {
+        try XCTUnwrap(plan.confirmedSelection(IndexSet(plan.items.indices)))
+    }
+
     func testOnlyIdleGeneratedFilesNotBusyOrLinked() throws {
         try fixture { engine, root in
             let eligible = try log(root, 1)
@@ -42,7 +46,8 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertEqual(plan.items.map(\.name), [eligible.lastPathComponent])
             XCTAssertEqual(plan.amount, "16.4KB")
             var approved = [String]()
-            XCTAssertEqual(engine.apply(plan, now: future) { _, name, _ in approved.append(name); return 0 }, .completed)
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
+            XCTAssertEqual(engine.apply(try confirmAll(plan), now: future) { _, name, _ in approved.append(name); return 0 }, .completed)
             XCTAssertEqual(approved, [eligible.lastPathComponent])
             XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path).count, 6)
             XCTAssertTrue(fm.fileExists(atPath: eligible.path))
@@ -52,7 +57,7 @@ final class DiskCleanupTests: XCTestCase {
     func testReviewIsAnUpperBoundEvenIfFilesChange() throws {
         try fixture { engine, root in
             let changed = try log(root, 1), replaced = try log(root, 2), busy = try log(root, 3)
-            let plan = try engine.scan(now: future)
+            let plan = try confirmAll(engine.scan(now: future))
             XCTAssertEqual(plan.items.count, 3)
             try Data([2, 3]).write(to: changed)
             try fm.removeItem(at: replaced)
@@ -69,7 +74,7 @@ final class DiskCleanupTests: XCTestCase {
     func testChangedProtectionRedirectAndBadConfigFailClosed() throws {
         try fixture { engine, root in
             let file = try log(root, 1)
-            let plan = try engine.scan(now: future)
+            let plan = try confirmAll(engine.scan(now: future))
             let rules = engine.home.appendingPathComponent(".config/mole/whitelist")
             try fm.createDirectory(at: rules.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("~/.npm/_logs/*debug-1.log\n".utf8).write(to: rules)
@@ -78,6 +83,7 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertTrue(try engine.scan(now: future).protected.contains(.npm))
             try Data([0xff]).write(to: rules)
             XCTAssertThrowsError(try engine.scan(now: future))
+            XCTAssertThrowsError(try engine.quickScan(now: future))
             XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
             try fm.removeItem(at: rules)
             let moved = engine.home.appendingPathComponent("moved")
@@ -96,6 +102,7 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertEqual(plan.items.count, 1)
             let stale = DiskCleanup.Plan(items: plan.items, unavailable: [], protected: [],
                                          checked: .now.advanced(by: .seconds(-301)))
+            XCTAssertNil(stale.confirmedSelection([0]))
             XCTAssertEqual(engine.apply(stale, now: future, remove: unexpectedRemoval), .failed)
             XCTAssertTrue(fm.fileExists(atPath: file.path))
         }
@@ -104,6 +111,75 @@ final class DiskCleanupTests: XCTestCase {
     private func unexpectedRemoval(_ fd: Int32, _ name: String, _ flags: Int32) -> Int32 {
         XCTFail("Unexpected file operation on \(name)")
         return -1
+    }
+
+    func testQuickScanWithoutMoleRequiresConfirmationEvenForOrdinaryFiles() throws {
+        try fixture { engine, root in
+            let npm = try log(root, 1)
+            let key = String(repeating: "ab", count: 32)
+            let extra: [(DiskCleanup.Kind, String)] = [
+                (.bottles, key + "--demo-1.0.arm64.bottle.tar.gz"),
+                (.simulator, "CoreSimulator.prev.log"),
+                (.go, "ab/" + key + "-a"),
+                (.metadata, "demo.json")
+            ]
+            for (kind, name) in extra {
+                let file = engine.home.appendingPathComponent(kind.directory + "/" + name)
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(repeating: 1, count: 8192).write(to: file)
+            }
+            XCTAssertEqual(try engine.scan(now: future).source, .panel)
+            let plan = try engine.quickScan(now: future)
+            XCTAssertEqual(plan.source, .quick)
+            XCTAssertNil(plan.mole)
+            XCTAssertFalse(plan.includesExternal)
+            XCTAssertEqual(Set(plan.items.map(\.kind)), [.npm, .bottles, .simulator, .go])
+            XCTAssertTrue(plan.items.allSatisfy { !$0.needsException && !$0.volume.external })
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
+            let index = try XCTUnwrap(plan.items.firstIndex { $0.path == npm.path })
+            let selected = try XCTUnwrap(plan.selecting([index]))
+            XCTAssertEqual(selected.source, .quick)
+            XCTAssertEqual(engine.apply(selected, now: future, remove: unexpectedRemoval), .failed)
+            let confirmed = try XCTUnwrap(plan.confirmedSelection([index]))
+            XCTAssertEqual(confirmed.source, .quick)
+            var recorded = [String]()
+            XCTAssertEqual(engine.apply(confirmed, now: future) { _, name, _ in recorded.append(name); return 0 }, .completed)
+            XCTAssertEqual(recorded, [npm.lastPathComponent])
+            XCTAssertTrue(fm.fileExists(atPath: npm.path))
+        }
+    }
+
+    func testNewProtectionBetweenFilesStopsConfirmedQuickSelection() throws {
+        try fixture { engine, root in
+            let config = engine.home.appendingPathComponent(".config/mole")
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            let rules = config.appendingPathComponent("whitelist")
+            let files = try [log(root, 1), log(root, 2)]
+            let plan = try engine.quickScan(now: future)
+            let approved = try XCTUnwrap(plan.confirmedSelection([0, 1]))
+            var recorded = [String]()
+            let outcome = engine.apply(approved, now: future) { _, name, _ in
+                recorded.append(name)
+                do { try Data("~/.npm/_logs\n".utf8).write(to: rules) }
+                catch { XCTFail("Cannot create test rule") }
+                return 0
+            }
+            XCTAssertEqual(recorded.count, 1)
+            XCTAssertEqual(outcome, .skipped(1))
+            XCTAssertTrue(files.allSatisfy { fm.fileExists(atPath: $0.path) })
+        }
+    }
+
+    func testQuickScanExhaustedBudgetReturnsPartialPreview() throws {
+        try fixture { engine, root in
+            let file = try log(root, 1)
+            let plan = try engine.quickScan(now: future, budget: .zero)
+            XCTAssertEqual(plan.source, .quick)
+            XCTAssertTrue(plan.partial)
+            XCTAssertTrue(plan.items.isEmpty)
+            XCTAssertNil(plan.confirmedSelection([0]))
+            XCTAssertTrue(fm.fileExists(atPath: file.path))
+        }
     }
 
     func testMoleBoundedMergeAndConfirmation() throws {
@@ -124,6 +200,7 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertEqual(try engine.scan(now: future).items.count, 1)
             XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
             let plan = try engine.scan(now: future, mole: mole)
+            XCTAssertEqual(plan.source, .mole)
             XCTAssertEqual(plan.items.map(\.name), [local.lastPathComponent, allowed.lastPathComponent])
             XCTAssertEqual(plan.bytes, 24576)
             XCTAssertEqual(plan.mole?.hints, ["Gradle 缓存   22.97GB"])
@@ -131,7 +208,8 @@ final class DiskCleanupTests: XCTestCase {
             try fm.createDirectory(at: rules.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("~/Library/Caches/pnpm/*\n".utf8).write(to: rules)
             var actions = [String]()
-            let result = engine.apply(plan, now: future) { _, name, _ in actions.append(name); return 0 }
+            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
+            let result = engine.apply(try confirmAll(plan), now: future) { _, name, _ in actions.append(name); return 0 }
             XCTAssertEqual(result, .skipped(1))
             XCTAssertEqual(actions, [local.lastPathComponent])
             XCTAssertTrue(try engine.scan(now: future, mole: mole).protected.contains(.metadata))
@@ -150,7 +228,7 @@ final class DiskCleanupTests: XCTestCase {
             let plan = try engine.scan(now: future, mole: mole)
             XCTAssertEqual(plan.items.map(\.name), [eligible.lastPathComponent])
             try Data([0]).write(to: eligible)
-            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(1))
+            XCTAssertEqual(engine.apply(try confirmAll(plan), now: future, remove: unexpectedRemoval), .skipped(1))
         }
     }
 
@@ -162,6 +240,21 @@ final class DiskCleanupTests: XCTestCase {
         }
         let empty = try mockMole(home, [])
         XCTAssertTrue(empty.entries.isEmpty)
+    }
+
+    func testProbeRefusesOversizedOutputAndTimesOut() throws {
+        func read(_ path: String, _ args: [String], timeout: TimeInterval) throws -> Data {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = args
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            defer { XCTAssertFalse(process.isRunning) }
+            return try MolePreview.readProbe(process, pipe: pipe, deadline: nil, timeout: timeout)
+        }
+        XCTAssertEqual(try read("/usr/bin/head", ["-c", "80000", "/dev/zero"], timeout: 3).count, 80000)
+        XCTAssertThrowsError(try read("/usr/bin/head", ["-c", "140000", "/dev/zero"], timeout: 3))
+        XCTAssertThrowsError(try read("/bin/sleep", ["5"], timeout: 0.1))
     }
 
     func testMoleTimeoutAndCancellationStopProcessGroup() async throws {
@@ -229,7 +322,9 @@ final class DiskCleanupTests: XCTestCase {
             let kernel = base.appendingPathComponent("build/test_cache/build/" + flutter)
             try fm.createDirectory(at: base.appendingPathComponent("test"), withIntermediateDirectories: true)
             try (Data([0x90, 0xab, 0xcd, 0xef]) + Data(repeating: 2, count: 8192)).write(to: kernel)
-            try write(".ruff_cache/CACHEDIR.TAG")
+            let tag = base.appendingPathComponent(".ruff_cache/CACHEDIR.TAG")
+            let signature = "Signature: 8a477f597d28d172789f06886806bc55\n"
+            try Data(signature.utf8).write(to: tag)
             try Data((base.path + "/src").utf8).write(to: base.appendingPathComponent(".ruff_cache/0.17.8/356"))
             var source = stat()
             XCTAssertEqual(lstat(base.path + "/src/module.py", &source), 0)
@@ -242,19 +337,28 @@ final class DiskCleanupTests: XCTestCase {
             let mole = try mockMole(engine.home, [])
             XCTAssertTrue(try engine.scan(now: future).items.isEmpty)
             XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
+            XCTAssertTrue(try engine.quickScan().items.isEmpty)
+            let quick = try engine.quickScan(now: future)
+            XCTAssertEqual(Set(quick.items.map(\.name)), [pyc, flutter, "356"])
+            let ruff = try XCTUnwrap(quick.items.firstIndex { $0.kind == .ruff })
+            let approvedRuff = try XCTUnwrap(quick.confirmedSelection([ruff]))
+            try Data(("invalid\n" + signature).utf8).write(to: tag)
+            XCTAssertEqual(engine.apply(approvedRuff, now: future, remove: unexpectedRemoval), .skipped(1))
+            XCTAssertEqual(Set(try engine.quickScan(now: future).items.map(\.name)), [pyc, flutter])
+            try Data(signature.utf8).write(to: tag)
             let plan = try engine.scan(now: future, mole: mole)
             XCTAssertEqual(Set(plan.items.map(\.name)), [pyc, flutter, "356", "classes.dex"])
             XCTAssertTrue(plan.notes.contains { $0.path.hasSuffix("/build/app/outputs") })
             XCTAssertNil(plan.selecting([]))
             XCTAssertNil(plan.selecting([plan.items.count]))
             let index = try XCTUnwrap(plan.items.firstIndex { $0.name == pyc })
-            let subset = try XCTUnwrap(plan.selecting([index]))
+            let subset = try XCTUnwrap(plan.confirmedSelection([index]))
             XCTAssertEqual(subset.checked, plan.checked)
             var names = [String]()
             XCTAssertEqual(engine.apply(subset, now: future) { _, name, _ in names.append(name); return 0 }, .completed)
             XCTAssertEqual(names, [pyc])
             try Data("~/Projects\n".utf8).write(to: config.appendingPathComponent("whitelist"))
-            XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .skipped(4))
+            XCTAssertEqual(engine.apply(try confirmAll(plan), now: future, remove: unexpectedRemoval), .skipped(4))
             let prepared = try engine.scan(now: future, mole: mole)
             XCTAssertEqual(Set(prepared.items.map(\.name)), [flutter, pyc, "356"])
             XCTAssertTrue(prepared.items.allSatisfy(\.needsException))
@@ -326,6 +430,7 @@ final class DiskCleanupTests: XCTestCase {
             try Data([31, 139, 8] + [UInt8](repeating: 0, count: 128)).write(to: folder.appendingPathComponent(String(repeating: "f", count: 32)))
             let mole = try mockMole(engine.home, [])
             XCTAssertTrue(try engine.scan(now: future).items.isEmpty)
+            XCTAssertTrue(try engine.quickScan(now: future).items.isEmpty)
             XCTAssertTrue(try engine.scan(mole: mole).items.isEmpty)
             let plan = try engine.scan(now: future, mole: mole)
             XCTAssertEqual(plan.items.count, 2)
@@ -397,14 +502,24 @@ final class DiskCleanupTests: XCTestCase {
             for module in modules { try kernel.write(to: repo.appendingPathComponent(module + "/" + path)) }
             try Data("name: edited".utf8).write(to: repo.appendingPathComponent("app/pubspec.yaml"))
             let mole = try mockMole(engine.home, [])
-            let plan = try engine.scan(now: future, mole: mole)
+            let roots = config.appendingPathComponent("purge_paths")
+            try Data().write(to: roots)
+            XCTAssertTrue(try engine.quickScan(now: future).items.isEmpty)
+            try fm.removeItem(at: roots)
+            let plan = try engine.quickScan(now: future)
+            XCTAssertEqual(plan.source, .quick)
+            XCTAssertNil(plan.mole)
+            XCTAssertEqual(Set(try engine.scan(now: future, mole: mole).items.map(\.path)), Set(plan.items.map(\.path)))
             XCTAssertEqual(Set(plan.items.map(\.base.lastPathComponent)), ["app", "flutter", "android"])
             XCTAssertTrue(plan.items.allSatisfy { $0.needsException && !$0.volume.external })
             XCTAssertFalse(plan.includesExternal)
             XCTAssertEqual(plan.amount, plan.internalAmount)
             XCTAssertEqual(engine.apply(plan, now: future, remove: unexpectedRemoval), .failed)
             let index = try XCTUnwrap(plan.items.firstIndex { $0.base.lastPathComponent == "app" })
+            let selected = try XCTUnwrap(plan.selecting([index]))
+            XCTAssertEqual(engine.apply(selected, now: future, remove: unexpectedRemoval), .failed)
             let confirmed = try XCTUnwrap(plan.confirmedSelection([index]))
+            XCTAssertTrue(confirmed.selectionConfirmed)
             let file = repo.appendingPathComponent("app/" + path)
             let busy = try FileHandle(forReadingFrom: file)
             XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
@@ -413,6 +528,10 @@ final class DiskCleanupTests: XCTestCase {
                 XCTAssertEqual(name, fileName)
                 return 0
             }, .completed)
+            let rules = config.appendingPathComponent("whitelist")
+            try Data().write(to: rules)
+            XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
+            try Data("~/Projects\n".utf8).write(to: rules)
             try git(["add", "-f", "app/" + path])
             XCTAssertEqual(engine.apply(confirmed, now: future, remove: unexpectedRemoval), .skipped(1))
             try git(["rm", "--cached", "-q", "flutter/pubspec.yaml"])

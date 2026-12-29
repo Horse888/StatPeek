@@ -100,18 +100,14 @@ struct LayoutVerification {
                 descendants(view).first { $0.accessibilityIdentifier() == name } as! NSButton
             }
             let info = button(controller.view, "cleanup-details")
-            let shortcut = button(controller.view, "mole-start")
             let limit = Date().addingTimeInterval(15)
             while !info.isEnabled && Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
             try capture(1, "quick", window)
-            let entry = shortcut.isEnabled ? shortcut : info
             let begin = Date()
-            precondition(entry.sendAction(entry.action, to: entry.target))
+            precondition(info.sendAction(info.action, to: info.target))
             let child = window.childWindows!.first(where: \.isVisible)!
-            if entry === info {
-                let deep = button(child.contentView!, "mole-preview")
-                precondition(deep.sendAction(deep.action, to: deep.target))
-            }
+            let deep = button(child.contentView!, "mole-preview")
+            precondition(deep.sendAction(deep.action, to: deep.target))
             precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             try capture(2, "scanning", child)
             while !info.isEnabled && Date().timeIntervalSince(begin) < 225 {

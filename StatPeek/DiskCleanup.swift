@@ -92,6 +92,12 @@ struct DiskCleanup: Sendable {
         let gradle: GradleEntry?
         var title: String {
             if kind == .flutter {
+                let parent = base.deletingLastPathComponent()
+                if parent.lastPathComponent == "apps" {
+                    let levels = parent.path.hasSuffix("/cross-platform/flutter/apps") ? 3 : 1
+                    let project = parent.pathComponents.dropLast(levels).last ?? ""
+                    return project + " · " + base.lastPathComponent + " 测试缓存"
+                }
                 let name = ["app", "flutter"].contains(base.lastPathComponent) ? base.deletingLastPathComponent().lastPathComponent : base.lastPathComponent
                 return name + " · 测试缓存"
             }
@@ -110,6 +116,8 @@ struct DiskCleanup: Sendable {
     }
 
     struct Plan: Sendable {
+        enum Source: Sendable { case panel, quick, mole }
+        let source: Source
         let items: [Item]
         let unavailable: Set<Kind>
         let protected: Set<Kind>
@@ -124,12 +132,14 @@ struct DiskCleanup: Sendable {
             return total == 0 ? "0 B" : DiskFormatter.format(bytes: total) + "B"
         }
 
-        private(set) var exceptionsConfirmed = false
+        private(set) var selectionConfirmed = false
 
         // A preview or an intermediate selection alone never authorizes a bypass.
         func confirmedSelection(_ indices: IndexSet) -> Plan? {
-            guard var result = selecting(indices) else { return nil }
-            result.exceptionsConfirmed = mole != nil
+            guard var result = selecting(indices),
+                  source != .panel || !result.items.contains(where: { $0.needsException || $0.gradle != nil })
+            else { return nil }
+            result.selectionConfirmed = true
             return result
         }
 
@@ -138,11 +148,13 @@ struct DiskCleanup: Sendable {
             let selected = indices.map { items[$0] }
             guard Set(selected.map(\.device)).count == 1 else { return nil }
             return Plan(items: selected, unavailable: unavailable, protected: protected,
-                        limited: limited, checked: checked, mole: mole, includesExternal: includesExternal)
+                        limited: limited, checked: checked, mole: mole, includesExternal: includesExternal, quick: source == .quick)
         }
 
         init(items: [Item], unavailable: Set<Kind>, protected: Set<Kind>, limited: Bool = false,
-             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil, notes: [Note] = [], includesExternal: Bool = false) {
+             checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil, notes: [Note] = [],
+             includesExternal: Bool = false, quick: Bool = false) {
+            self.source = mole != nil ? .mole : quick ? .quick : .panel
             self.items = items
             self.unavailable = unavailable
             self.protected = protected
@@ -162,7 +174,11 @@ struct DiskCleanup: Sendable {
     static let minimumAge = 30 * 86400
     static let cacheQuietPeriod = 86400
     let home: URL
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home }
+    let probeDeadline: ContinuousClock.Instant?
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, probeDeadline: ContinuousClock.Instant? = nil) {
+        self.home = home
+        self.probeDeadline = probeDeadline
+    }
 
     /// An absent configuration is normal. A redirected, unreadable or unrecognised one blocks cleanup.
     private func protections() throws -> [String] { try configuration("whitelist") }
@@ -242,7 +258,7 @@ struct DiskCleanup: Sendable {
 
     // One process-table walk per batch. Include the working directory as a positive
     // control: lsof exits with 1 even when just one requested file isn't open.
-    private func busyInodes(_ items: ArraySlice<Item>) throws -> Set<ino_t> {
+    private func busyInodes(_ items: ArraySlice<Item>, deadline: ContinuousClock.Instant? = nil) throws -> Set<ino_t> {
         // Also watch project roots, for example a running build with its cwd there.
         var roots = [String: ino_t]()
         for item in items where item.kind.project && roots[item.base.path] == nil {
@@ -266,11 +282,11 @@ struct DiskCleanup: Sendable {
         process.standardError = output
         process.standardInput = FileHandle.nullDevice
         process.qualityOfService = .utility
-        try process.run()
-        let data = try output.fileHandleForReading.readToEnd()
-        process.waitUntilExit()
-        guard process.terminationReason == .exit, [0, 1].contains(process.terminationStatus),
-              let data, let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadUnknown) }
+        // Never wait indefinitely on a process-table walk. An incomplete or
+        // oversized response fails closed, just like a missing positive control.
+        let data = try MolePreview.readProbe(process, pipe: output, deadline: deadline,
+                                             timeout: 4, statuses: [0, 1])
+        guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadUnknown) }
         var busy = Set<ino_t>()
         for field in text.split(separator: "\n") {
             switch field.first {
@@ -299,14 +315,30 @@ struct DiskCleanup: Sendable {
         return try scan(mole: preview, includeExternal: includeExternal)
     }
 
+    func quickScan(now: Date = Date(), budget: Duration = .seconds(8)) throws -> Plan {
+        try collect(now: now, mole: nil, includeExternal: false, deadline: .now.advanced(by: budget))
+    }
+
     func scan(now: Date = Date(), mole: MolePreview? = nil, includeExternal: Bool = false) throws -> Plan {
+        try collect(now: now, mole: mole, includeExternal: includeExternal && mole != nil, deadline: nil)
+    }
+
+    private func collect(now: Date, mole: MolePreview?, includeExternal: Bool,
+                         deadline: ContinuousClock.Instant?) throws -> Plan {
+        try Task.checkCancellation()
+        let quick = deadline != nil
+        func outOfTime() -> Bool { deadline.map { .now >= $0 } ?? false }
+        var limited = false
         let rules = try protections()
         var items = [Item](), unavailable = Set<Kind>(), excluded = Set<Kind>()
         let limit = 512
         let targets = Set(mole?.entries.map(\.relative) ?? [])
         var seen = Set<ino_t>()
         let volume = Volume(home)
-        for kind in Kind.allCases where !kind.project && kind != .gradle {
+        guard !quick || (volume.local && !volume.external && volume.id != nil) else { throw CocoaError(.fileReadNoPermission) }
+        var remaining = 32_768
+        fixed: for kind in Kind.allCases where !kind.project && kind != .gradle {
+            if outOfTime() { limited = true; break }
             if items.count == limit { break }
             try Task.checkCancellation()
             let root = kind.directory
@@ -324,6 +356,7 @@ struct DiskCleanup: Sendable {
                 let folders = kind == .go ? (0...255).map { root + String(format: "/%02x", $0) } : [root]
                 for parent in folders {
                     if items.count == limit { break }
+                    if outOfTime() || remaining == 0 { limited = true; break fixed }
                     try Task.checkCancellation()
                     try withDirectory(parent) { fd, directory in
                         let copy = dup(fd)
@@ -332,6 +365,10 @@ struct DiskCleanup: Sendable {
                         defer { closedir(stream) }
                         while items.count < limit {
                             try Task.checkCancellation()
+                            if mole == nil {
+                                guard remaining > 0, !outOfTime() else { limited = true; break }
+                                remaining -= 1
+                            }
                             errno = 0
                             guard let entry = readdir(stream) else {
                                 if errno != 0 { throw CocoaError(.fileReadUnknown) }
@@ -354,13 +391,16 @@ struct DiskCleanup: Sendable {
             catch { unavailable.insert(kind); items.removeAll { $0.kind == kind } }
         }
         var notes = [Note]()
-        var limited = items.count == limit
-        if let mole {
+        limited = limited || items.count == limit
+        if let deadline {
+            try inspectStorage(nil, now: now, rules: rules, items: &items, notes: &notes, limited: &limited,
+                               includeExternal: false, scanGradle: false, deadline: deadline)
+        } else if let mole {
             var link = stat()
             let homeGradle = lstat(home.path + "/.gradle", &link) == 0 && link.st_mode & S_IFMT == S_IFDIR
             let scanGradle = includeExternal || (homeGradle && !volume.external)
             try inspectStorage(mole, now: now, rules: rules, items: &items, notes: &notes, limited: &limited,
-                               includeExternal: includeExternal, scanGradle: scanGradle)
+                               includeExternal: includeExternal, scanGradle: scanGradle, deadline: .now.advanced(by: .seconds(45)))
             if scanGradle {
                 try inspectGradle(now: now, rules: rules, items: &items, notes: &notes, limited: &limited)
             }
@@ -368,13 +408,15 @@ struct DiskCleanup: Sendable {
         var idle = [Item]()
         for batch in batches(items) {
             try Task.checkCancellation()
+            if outOfTime() { limited = true; break }
             do {
-                let busy = try busyInodes(batch)
+                let busy = try busyInodes(batch, deadline: deadline)
                 for item in batch {
                     if busy.contains(item.inode) { notes.append(Note(item, item.gradle != nil ? "归档或构建缓存锁正在使用。" : item.kind.project ? "项目目录或缓存文件正在使用。" : "文件正在使用。")) }
                     else { idle.append(item) }
                 }
-            } catch {
+            } catch is CancellationError { throw CancellationError() }
+            catch {
                 unavailable.formUnion(batch.map(\.kind))
             }
         }
@@ -384,16 +426,17 @@ struct DiskCleanup: Sendable {
                 notes.append(Note(kind.rawValue, url, unavailable.contains(kind) ? "未测得" : "已保护", kind.effect))
             }
         }
-        idle.sort { $0.bytes > $1.bytes }
+        try Task.checkCancellation()
+        idle.sort { $0.bytes == $1.bytes ? $0.path < $1.path : $0.bytes > $1.bytes }
         return Plan(items: idle.filter { !unavailable.contains($0.kind) && (includeExternal || !$0.volume.external) }, unavailable: unavailable,
                     protected: excluded, limited: limited, mole: mole, notes: notes.filter { includeExternal || !$0.volume.external },
-                    includesExternal: includeExternal && mole != nil)
+                    includesExternal: includeExternal, quick: quick)
     }
 
     func apply(_ plan: Plan, now: Date = Date(),
                remove: (Int32, String, Int32) -> Int32 = { unlinkat($0, $1, $2) }) -> SpaceCleanup.DiskOutcome {
-        guard !plan.expired, !plan.items.isEmpty, Set(plan.items.map(\.device)).count == 1 else { return .failed }
-        guard plan.exceptionsConfirmed || !plan.items.contains(where: { $0.needsException || $0.gradle != nil }) else { return .failed }
+        guard plan.selectionConfirmed, !plan.expired, !plan.items.isEmpty,
+              Set(plan.items.map(\.device)).count == 1 else { return .failed }
         var removed = 0
         for batch in batches(plan.items) {
             guard !Task.isCancelled, !plan.expired else { break }
@@ -424,16 +467,21 @@ struct DiskCleanup: Sendable {
                     func unchanged() -> Bool {
                         engine.candidate(item.kind, parent: item.parent, name: item.name, fd: fd, directory: directory,
                                          cutoff: Int(now.timeIntervalSince1970) - age, rules: rules, volume: item.volume,
-                                         manual: plan.mole != nil, gradle: item.gradle) == item
+                                         manual: plan.source != .panel, gradle: item.gradle) == item
                     }
                     guard unchanged() else { return }
                     func finish() {
-                        guard !plan.expired, !Task.isCancelled, unchanged() else { return }
+                        var current = stat()
+                        guard !plan.expired, !Task.isCancelled, (try? protections()) == rules, unchanged(),
+                              fstatat(fd, item.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                              current.st_dev == item.device, current.st_ino == item.inode, current.st_nlink == 1,
+                              current.st_ctimespec.tv_sec == item.changed, current.st_ctimespec.tv_nsec == item.nanos
+                        else { return }
                         if remove(fd, item.name, flags) == 0 { removed += 1 }
                     }
                     if let entry = item.gradle {
                         guard GradleArchive.check(directory: fd, name: item.name) == .assets(entry.task, entry.version),
-                              GradleStore(home: home) == entry.store, (try? protections()) == rules else { return }
+                              GradleStore(home: home) == entry.store else { return }
                         entry.store.whileIdle(directory: fd, finish)
                     } else { finish() }
                 }

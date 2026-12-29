@@ -38,7 +38,7 @@ extension DiskCleanup {
         }
     }
 
-    // Each du request prints one line. Git returns at most one path.
+    // No file contents or commands from the project are executed.
     private func output(_ executable: String, _ arguments: [String]) throws -> String {
         let command = Process(), pipe = Pipe()
         command.executableURL = URL(fileURLWithPath: executable)
@@ -50,8 +50,7 @@ extension DiskCleanup {
         command.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0",
                                "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_NOSYSTEM": "1",
                                "GIT_CONFIG_GLOBAL": "/dev/null"]
-        try MolePreview.waitForPreview(command, timeout: 12)
-        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        let data = try MolePreview.readProbe(command, pipe: pipe, deadline: probeDeadline, timeout: 12)
         guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadUnknown) }
         return text
     }
@@ -84,10 +83,46 @@ extension DiskCleanup {
             || ["_codesignature", "dsyms", "signing", "release-artifacts", "android-delivery"].contains(lower)
     }
 
-    private func directories(_ url: URL) -> [URL] {
-        guard isPlain(url.path, directory: true) else { return [] }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-        return names.sorted().prefix(512).compactMap { name in
+    // Bound the read itself, including unrelated names in large directories.
+    // Open the final path without following links in any component.
+    private func names(in path: String, limit: Int, limited: inout Bool,
+                       directoriesOnly: Bool = false) -> [String] {
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno != ENOENT { limited = true }
+            return []
+        }
+        var info = stat(), root = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), lstat(home.path, &root) == 0,
+              info.st_dev == root.st_dev, let stream = fdopendir(fd) else {
+            close(fd)
+            limited = true
+            return []
+        }
+        defer { closedir(stream) }
+        var result = [String]()
+        for _ in 0..<limit {
+            if Task.isCancelled { return [] }
+            errno = 0
+            guard let next = readdir(stream) else {
+                if errno != 0 { limited = true }
+                return result.sorted()
+            }
+            let entry = next.pointee
+            if directoriesOnly && entry.d_type != DT_DIR && entry.d_type != DT_UNKNOWN { continue }
+            guard let name = withUnsafeBytes(of: entry.d_name, {
+                String(bytes: $0.prefix(Int(entry.d_namlen)), encoding: .utf8)
+            }), name != ".", name != ".." else { continue }
+            result.append(name)
+        }
+        limited = true
+        return result.sorted()
+    }
+
+    private func directories(_ url: URL, limited: inout Bool) -> [URL] {
+        let entries = names(in: url.path, limit: 2048, limited: &limited, directoriesOnly: true)
+        if entries.count > 512 { limited = true }
+        return entries.prefix(512).compactMap { name in
             guard !name.hasPrefix("."), !Self.sensitive(name),
                   !["build", "node_modules", "Pods", "dist", "vendor", "Library"].contains(name),
                   name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
@@ -97,7 +132,12 @@ extension DiskCleanup {
     }
 
     private func roots(includeExternal: Bool = true) throws -> [URL] {
-        try configuration("purge_paths").prefix(32).compactMap { path in
+        var paths = try configuration("purge_paths")
+        var info = stat()
+        if paths.isEmpty, lstat(home.path + "/.config/mole/purge_paths", &info) != 0, errno == ENOENT {
+            paths = ["Developer", "Projects", "Code"].map { home.path + "/" + $0 }
+        }
+        return paths.prefix(32).compactMap { path in
             let url = URL(fileURLWithPath: path, isDirectory: true)
             let external = path.hasPrefix("/Volumes/") && url.pathComponents.count >= 4
             let relative = String(path.dropFirst(home.path.count + 1))
@@ -157,7 +197,16 @@ extension DiskCleanup {
             return word(8) == UInt32(truncatingIfNeeded: py.st_mtimespec.tv_sec)
                 && word(12) == UInt32(exactly: py.st_size)
         case .ruff:
-            return bytes.starts(with: home.path.utf8) && isPlain(home.path + "/.ruff_cache/CACHEDIR.TAG", directory: false)
+            guard bytes.starts(with: home.path.utf8), bytes.dropFirst(home.path.utf8.count).first == 47 else { return false }
+            let tag = open(home.path + "/.ruff_cache/CACHEDIR.TAG", O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+            guard tag >= 0 else { return false }
+            defer { close(tag) }
+            var marker = stat()
+            let signature = Array("Signature: 8a477f597d28d172789f06886806bc55".utf8)
+            var prefix = [UInt8](repeating: 0, count: signature.count)
+            return fstat(tag, &marker) == 0 && marker.st_mode & S_IFMT == S_IFREG &&
+                marker.st_uid == getuid() && marker.st_dev == info.st_dev && marker.st_nlink == 1 &&
+                pread(tag, &prefix, signature.count, 0) == signature.count && prefix == signature
         case .go:
             return parent == kind.directory + "/" + String(name.prefix(2)) && name.hasSuffix("-a")
                 && bytes.starts(with: ("v1 " + name.dropLast(2) + " ").utf8)
@@ -171,7 +220,8 @@ extension DiskCleanup {
             return ["debug/mergeExtDexDebug", "profile/mergeExtDexProfile", "release/minifyReleaseWithR8"]
                 .map { kind.directory + "/" + $0 }
         case .ruff:
-            return ((try? FileManager.default.contentsOfDirectory(atPath: home.path + "/" + kind.directory)) ?? [])
+            var limited = false
+            return names(in: home.path + "/" + kind.directory, limit: 128, limited: &limited, directoriesOnly: true)
                 .filter { $0.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil }
                 .prefix(8).map { kind.directory + "/" + $0 }
         default: return [kind.directory]
@@ -179,10 +229,12 @@ extension DiskCleanup {
     }
 
     // Only probe known module layouts, never recurse through an entire repository.
-    private func flutterModules() -> [URL] {
+    private func flutterModules(limited: inout Bool) -> [URL] {
         var modules = ["flutter", "app"].map { home.appendingPathComponent($0, isDirectory: true) }
         for path in ["apps", "cross-platform/flutter/apps"] {
-            modules += directories(home.appendingPathComponent(path)).prefix(32)
+            let children = directories(home.appendingPathComponent(path), limited: &limited)
+            if children.count > 32 { limited = true }
+            modules += children.prefix(32)
         }
         return modules.filter {
             isPlain($0.path + "/pubspec.yaml", directory: false) &&
@@ -202,8 +254,9 @@ extension DiskCleanup {
                   && repo.pathComponents.count <= $0.pathComponents.count + 2) }),
               isPlain(repo.path + "/.git", directory: true) else { return nil }
         if repo.path == home.path { return (self, "") }
-        let owner = DiskCleanup(home: repo)
-        guard home.path.hasPrefix(repo.path + "/"), owner.flutterModules().contains(where: { $0.path == home.path }),
+        var limited = false
+        let owner = DiskCleanup(home: repo, probeDeadline: probeDeadline)
+        guard home.path.hasPrefix(repo.path + "/"), owner.flutterModules(limited: &limited).contains(where: { $0.path == home.path }),
               isPlain(home.path + "/lib", directory: true) else { return nil }
         let prefix = String(home.path.dropFirst(repo.path.count + 1)) + "/"
         let manifest = prefix + "pubspec.yaml"
@@ -215,12 +268,13 @@ extension DiskCleanup {
 
     // Ignore unrelated edits only for verified standalone caches. The path
     // must be absent from HEAD and the index, and positively ignored by Git.
-    func approvedProjects(_ batch: ArraySlice<Item>, rules: [String]) -> Set<String> {
+    func approvedProjects(_ batch: ArraySlice<Item>, rules: [String], deadline: ContinuousClock.Instant? = nil) -> Set<String> {
         let projects = Dictionary(grouping: batch.filter(\.kind.project), by: \.base)
         guard !projects.isEmpty, let roots = try? roots(includeExternal: batch.contains { $0.volume.external }) else { return [] }
         var allowed = Set<String>()
         for (base, items) in projects {
-            let engine = DiskCleanup(home: base)
+            if Task.isCancelled || deadline.map({ .now >= $0 }) == true { break }
+            let engine = DiskCleanup(home: base, probeDeadline: deadline)
             guard let (repo, prefix) = engine.projectRepository(roots: roots) else { continue }
             let allowDEX = prefix.isEmpty && items.contains { $0.kind == .dex } &&
                 (try? engine.git(["diff-index", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"])) != nil
@@ -243,11 +297,11 @@ extension DiskCleanup {
         return allowed
     }
 
-    /// Only explicit deep scans call this inventory. No du output, symlink
-    /// destination or Mole estimate is ever used to construct an Item.
-    func inspectStorage(_ mole: MolePreview, now: Date, rules: [String], items: inout [Item],
-                        notes: inout [Note], limited: inout Bool, includeExternal: Bool, scanGradle: Bool) throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(45))
+    /// Quick scans only check independent project caches. Directory measurement
+    /// and DEX review require a deep scan. Estimates never authorize a file.
+    func inspectStorage(_ mole: MolePreview?, now: Date, rules: [String], items: inout [Item],
+                        notes: inout [Note], limited: inout Bool, includeExternal: Bool, scanGradle: Bool,
+                        deadline: ContinuousClock.Instant) throws {
         var seen = Set<String>()
         func measure(_ url: URL, _ title: String, _ reason: String, version: String? = nil) throws {
             try Task.checkCancellation()
@@ -277,7 +331,7 @@ extension DiskCleanup {
         let gradleRoot = home.appendingPathComponent(".gradle/caches")
         let gradle = scanGradle ? gradleRoot.resolvingSymlinksInPath() : gradleRoot
         let hasGradle = scanGradle && gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
-        for hint in mole.hints {
+        for hint in mole?.hints ?? [] {
             let parts = hint.components(separatedBy: "   ")
             guard parts.count == 2 else { continue }
             let path: String
@@ -320,32 +374,33 @@ extension DiskCleanup {
                        ("build/ios/iphonesimulator", "模拟器 App", "可能依赖原路径，保留签名与应用。")]
         var projects = Set<String>(), candidates = [Item]()
         let starts = try roots(includeExternal: includeExternal)
-        var queue = starts.map { ($0, 0) }
+        var queue = starts.map { ($0, 0, DiskCleanup(home: $0)) }
         var pos = 0
         while pos < queue.count {
             try Task.checkCancellation()
             guard pos < 1800, .now < deadline, notes.count < 240 else { limited = true; break }
-            let (base, depth) = queue[pos]
+            let (base, depth, root) = queue[pos]
             pos += 1
             guard projects.insert(base.path).inserted else { continue }
-            if depth < 2 && queue.count < 1800 { queue += directories(base).map { ($0, depth + 1) } }
-            let engine = DiskCleanup(home: base)
-            guard let filenames = try? FileManager.default.contentsOfDirectory(atPath: base.path) else {
-                limited = true
-                continue
+            if depth < 2 {
+                let children = root.directories(base, limited: &limited)
+                if children.count > 1800 - queue.count { limited = true }
+                queue += children.prefix(1800 - queue.count).map { ($0, depth + 1, root) }
             }
-            let names = Set(filenames)
+            let engine = DiskCleanup(home: base)
+            let names = Set(root.names(in: base.path, limit: 2048, limited: &limited))
             guard !names.isDisjoint(with: [".git", "pubspec.yaml", "package.json", "pyproject.toml", "requirements.txt", "src", ".ruff_cache"]) else { continue }
             let moduleOnly = depth > 2
             if !moduleOnly && names.contains(".git") && isPlain(base.path + "/.git", directory: true) {
-                for module in engine.flutterModules() where queue.count < 1800 {
-                    queue.append((module, 3))
+                for module in engine.flutterModules(limited: &limited) {
+                    guard queue.count < 1800 else { limited = true; break }
+                    queue.append((module, 3, root))
                 }
             }
-            for (path, title, reason) in targets where !moduleOnly && names.contains(String(path.prefix { $0 != "/" })) {
+            for (path, title, reason) in targets where mole != nil && !moduleOnly && names.contains(String(path.prefix { $0 != "/" })) {
                 try measure(base.appendingPathComponent(path), title, reason)
             }
-            if !moduleOnly && names.contains("build") {
+            if mole != nil && !moduleOnly && names.contains("build") {
                 for mode in ["release", "profile"] {
                     for folder in ["apk/" + mode, "flutter-apk"] {
                         let url = base.appendingPathComponent("build/app/outputs/" + folder + "/app-" + mode + ".apk")
@@ -358,12 +413,13 @@ extension DiskCleanup {
             }
             let volume = Volume(base)
             guard volume.local, volume.id != nil, includeExternal || !volume.external else { continue }
-            for kind in Kind.allCases where kind.project && (!moduleOnly || kind == .flutter) && names.contains(String(kind.directory.prefix { $0 != "/" })) {
+            for kind in Kind.allCases where kind.project && (mole != nil || kind.standalone) && (!moduleOnly || kind == .flutter) && names.contains(String(kind.directory.prefix { $0 != "/" })) {
                 guard engine.isPlain(base.path + "/" + kind.directory, directory: true) else { continue }
                 for parent in engine.projectFolders(kind) {
+                    let files = engine.names(in: base.path + "/" + parent, limit: 1024, limited: &limited)
+                    if files.isEmpty { continue }
                     try? engine.withDirectory(parent) { fd, directory in
-                        let files = try FileManager.default.contentsOfDirectory(atPath: base.path + "/" + parent)
-                        for name in files.sorted() where kind.matches(name) {
+                        for name in files where kind.matches(name) {
                             guard notes.count < 240, candidates.count < min(128, 512 - items.count),
                                   !Task.isCancelled, .now < deadline else { limited = true; break }
                             guard let item = engine.candidate(kind, parent: parent, name: name, fd: fd, directory: directory,
@@ -383,12 +439,14 @@ extension DiskCleanup {
                 }
             }
         }
-        let approved = approvedProjects(candidates[...], rules: rules)
+        let approved = approvedProjects(candidates[...], rules: rules, deadline: deadline)
+        if .now >= deadline { limited = true }
         try Task.checkCancellation()
         for item in candidates {
             if approved.contains(item.path) { items.append(item) }
             else { notes.append(Note(item, "源码、Git 忽略规则或工作区状态未通过核验。")) }
         }
+        guard let mole else { return }
         let included = Set(items.map(\.path))
         for entry in mole.entries.prefix(80) {
             let url = home.appendingPathComponent(entry.relative)
