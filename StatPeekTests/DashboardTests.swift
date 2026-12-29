@@ -281,6 +281,29 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
+    func testThreeCodexVolumesStayCompactAndReadOnly() throws {
+        let fixture = URL(fileURLWithPath: "/Volumes/StatPeek-\(UUID().uuidString)", isDirectory: true)
+        let notes = DiskCleanup.CodexLibrary.allCases.map { library in
+            var note = DiskCleanup.Note(library.title, fixture.appendingPathComponent(library.rawValue, isDirectory: true),
+                                        "3.2GB", "仅显示占用")
+            note.isMediaLibrary = true
+            return note
+        }
+        let plan = DiskCleanup.Plan(items: [], unavailable: [], protected: [], notes: notes, includesExternal: true)
+        let review = CleanupReview(plan: .init(items: [], unavailable: [], protected: []))
+        review.updateExternal(plan: plan)
+        let views = descendants(review.view)
+        let paths = views.compactMap { $0 as? NSTextField }.filter { $0.accessibilityIdentifier() == "protected-codex-path" }
+        XCTAssertEqual(Set(paths.map(\.stringValue)), Set(notes.map(\.path)))
+        XCTAssertEqual(paths.count, 3)
+        XCTAssertTrue(paths.allSatisfy { $0.frame.maxY <= 165 })
+        XCTAssertFalse(views.contains { $0.accessibilityIdentifier() == "cleanup-item" })
+        let confirm = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "confirm-cleanup" } as? NSButton)
+        XCTAssertFalse(confirm.isEnabled)
+        XCTAssertEqual(plan.bytes, 0)
+    }
+
+    @MainActor
     func testExternalReviewIsExplicitAndDoesNotRefreshInternalSnapshot() throws {
         let first = DiskCleanup.Plan(items: [], unavailable: [], protected: [], checked: .now.advanced(by: .seconds(-240)), quick: true)
         let review = CleanupReview(plan: first)

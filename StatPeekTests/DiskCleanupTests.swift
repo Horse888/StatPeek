@@ -116,9 +116,11 @@ final class DiskCleanupTests: XCTestCase {
     func testExternalScanNeverFallsBackToHomeOrAcceptsItsCaches() throws {
         try fixture { engine, root in
             let file = try log(root, 1)
-            let media = engine.home.appendingPathComponent(".codex/visualizations")
-            try fm.createDirectory(at: media, withIntermediateDirectories: true)
-            try Data(repeating: 3, count: 16_384).write(to: media.appendingPathComponent("draft.png"))
+            for library in DiskCleanup.CodexLibrary.allCases {
+                let media = engine.home.appendingPathComponent(library.rawValue)
+                try fm.createDirectory(at: media, withIntermediateDirectories: true)
+                try Data(repeating: 3, count: 16_384).write(to: media.appendingPathComponent("draft.png"))
+            }
             let prior = try engine.scan(now: future)
             XCTAssertEqual(prior.items.map(\.path), [file.path])
             let scan = try engine.externalScan(now: future)
@@ -126,11 +128,51 @@ final class DiskCleanupTests: XCTestCase {
             XCTAssertTrue(scan.includesExternal)
             XCTAssertNil(scan.mole)
             XCTAssertTrue(scan.items.isEmpty)
-            XCTAssertFalse(scan.notes.contains { $0.path == media.path })
+            XCTAssertFalse(scan.notes.contains(where: \.isMediaLibrary))
             XCTAssertTrue(try engine.externalScan(now: future, budget: .zero).limited)
             let mixed = DiskCleanup.Plan(items: prior.items, unavailable: [], protected: [], includesExternal: true)
             XCTAssertNil(mixed.confirmedSelection([0]))
             XCTAssertEqual(engine.apply(mixed, now: future, remove: unexpectedRemoval), .failed)
+        }
+    }
+
+    func testCodexLibraryPathsMatchWholeComponentsAndRejectMoleEntries() throws {
+        try fixture { engine, root in
+            let ordinaryLog = try log(root, 1)
+            var paths = [ordinaryLog.path]
+            for path in [".codex/visualizations", "Documents/Codex", ".codex/generated_images"] {
+                let library = engine.home.path + "/" + path
+                XCTAssertTrue(DiskCleanup.CodexLibrary.contains(library))
+                XCTAssertTrue(DiskCleanup.CodexLibrary.contains(library.uppercased() + "/build/test_cache"))
+                XCTAssertFalse(DiskCleanup.CodexLibrary.contains(library + "Demo/build"))
+                paths += [library, library + "/.npm/_logs/" + ordinaryLog.lastPathComponent]
+            }
+            XCTAssertTrue(DiskCleanup.CodexLibrary.contains("/Volumes/Test/Documents/./Codex/.gradle"))
+            let filtered = try mockMole(engine.home, paths)
+            XCTAssertEqual(filtered.entries.map(\.relative), [DiskCleanup.Kind.npm.directory + "/" + ordinaryLog.lastPathComponent])
+        }
+    }
+
+    func testDocumentsProjectDiscoverySkipsCodexButNotSimilarlyNamedProjects() throws {
+        try fixture { engine, _ in
+            let config = engine.home.appendingPathComponent(".config/mole")
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            try Data("~/Documents\n~/Documents/Codex\n".utf8).write(to: config.appendingPathComponent("purge_paths"))
+            for folder in ["Codex", "CodexDemo"] {
+                let project = engine.home.appendingPathComponent("Documents/" + folder + "/Test")
+                let output = project.appendingPathComponent(DiskCleanup.Kind.flutter.directory)
+                try fm.createDirectory(at: output, withIntermediateDirectories: true)
+                try Data("name: demo".utf8).write(to: project.appendingPathComponent("pubspec.yaml"))
+                let file = String(repeating: "a", count: 32) + ".cache.dill.track.dill"
+                try Data(repeating: 1, count: 8192).write(to: output.appendingPathComponent(file))
+            }
+            let mole = try mockMole(engine.home, [])
+            for plan in [try engine.quickScan(now: future), try engine.scan(now: future, mole: mole),
+                         try engine.scan(now: future, mole: mole, includeExternal: true)] {
+                XCTAssertTrue(plan.items.isEmpty)
+                XCTAssertFalse(plan.notes.contains { $0.path.contains("/Documents/Codex/") })
+                XCTAssertTrue(plan.notes.contains { $0.path.contains("/Documents/CodexDemo/Test/build/") })
+            }
         }
     }
 

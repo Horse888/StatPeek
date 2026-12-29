@@ -2,6 +2,31 @@ import Darwin
 import Foundation
 
 extension DiskCleanup {
+    enum CodexLibrary: String, CaseIterable {
+        case visualizations = ".codex/visualizations"
+        case documents = "Documents/Codex"
+        case generated = ".codex/generated_images"
+
+        var title: String {
+            switch self {
+            case .visualizations: "Codex 可视化资料"
+            case .documents: "Codex 文稿"
+            case .generated: "Codex 生成图片"
+            }
+        }
+
+        private static let paths = allCases.map { "/" + $0.rawValue.lowercased() + "/" }
+
+        /// Guard the directory even if its volume is offline or an enclosing
+        /// folder was configured as a project root. Do not match CodexDemo.
+        static func contains(_ path: String) -> Bool {
+            let lower = path.lowercased()
+            guard lower.contains("codex") else { return false }
+            let standard = "/" + lower.split(separator: "/").filter { $0 != "." }.joined(separator: "/") + "/"
+            return paths.contains { standard.contains($0) }
+        }
+    }
+
     struct Volume: Sendable, Equatable {
         let external: Bool
         let id: String?
@@ -18,7 +43,7 @@ extension DiskCleanup {
             // A directory left behind in /Volumes on the boot disk is not a mounted target.
             let validMount = !underVolumes || (mounted && mount?.hasPrefix("/Volumes/") == true)
             external = values?.volumeIsInternal == false || underVolumes ||
-                (mounted && mount?.hasSuffix("/.codex/visualizations") == true)
+                (values?.volumeIsInternal == nil && mounted && mount.map(CodexLibrary.contains) == true)
             id = values?.volumeUUIDString
             local = values?.volumeIsLocal == true && validMount
         }
@@ -50,16 +75,17 @@ extension DiskCleanup {
 
     /// A dedicated APFS volume has its own usage even though free space is
     /// shared by the entire container. Read it once, without walking media.
-    private func mountedMediaNote() throws -> Note? {
-        let media = home.appendingPathComponent(".codex/visualizations", isDirectory: true)
+    private func mountedMediaNote(_ library: CodexLibrary, homeID: String) throws -> Note? {
+        let media = home.appendingPathComponent(library.rawValue, isDirectory: true)
         let volume = Volume(media)
-        guard volume.local, volume.external, volume.id != nil, volume.id != Volume(home).id,
+        guard volume.local, volume.external, volume.id != nil, volume.id != homeID,
               volume.mount == media.path else { return nil }
         let fd = open(media.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
         defer { close(fd) }
         var root = stat(), parent = stat(), fs = statfs()
-        guard fstat(fd, &root) == 0, root.st_uid == getuid(),
+        guard fstat(fd, &root) == 0, root.st_uid == getuid(), root.st_mode & 0o722 == 0o700,
+              root.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) == 0,
               lstat(home.path, &parent) == 0, root.st_dev != parent.st_dev, fstatfs(fd, &fs) == 0
         else { throw CocoaError(.fileReadUnknown) }
         let format = withUnsafeBytes(of: fs.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
@@ -77,9 +103,13 @@ extension DiskCleanup {
             else { return nil }
             return bytes.loadUnaligned(fromByteOffset: offset, as: off_t.self)
         }
-        var note = Note("Codex 可视化资料", media, used.flatMap { $0 > 0 ? DiskFormatter.format(bytes: $0) + "B" : nil } ?? "未测得",
-                        "资料卷占用，保留截图、录屏和设计稿。设置中的每日维护可对相同截图做 APFS 去重，保留原路径。")
-        guard note.volume == volume else { throw CocoaError(.fileReadUnknown) }
+        let reason = library == .generated ? "保留生成图片，不参与每日维护。" :
+            "保留资料。设置中的每日维护可对相同截图做 APFS 去重，保留原路径。"
+        var note = Note(library.title, media, used.flatMap { $0 > 0 ? DiskFormatter.format(bytes: $0) + "B" : nil } ?? "未测得", reason)
+        var current = stat()
+        guard note.volume == volume, lstat(media.path, &current) == 0,
+              current.st_dev == root.st_dev, current.st_ino == root.st_ino else { throw CocoaError(.fileReadUnknown) }
+        note.group = "资料卷占用 · 保留原件"
         note.isMediaLibrary = true
         return note
     }
@@ -173,7 +203,8 @@ extension DiskCleanup {
                   !["build", "node_modules", "Pods", "dist", "vendor", "Library"].contains(name),
                   name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             let child = url.appendingPathComponent(name, isDirectory: true)
-            return isPlain(child.path, directory: true) ? child : nil
+            guard !CodexLibrary.contains(child.path), isPlain(child.path, directory: true) else { return nil }
+            return child
         }
     }
 
@@ -187,7 +218,7 @@ extension DiskCleanup {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             let external = path.hasPrefix("/Volumes/") && url.pathComponents.count >= 4
             let relative = String(path.dropFirst(home.path.count + 1))
-            guard !path.lowercased().contains("/.codex/visualizations"),
+            guard !CodexLibrary.contains(path),
                   !url.pathComponents.contains(where: { Self.sensitive($0) }),
                   !path.split(separator: "/").contains(".."), !path.contains("/./"),
                   (includeExternal && external) || (path.hasPrefix(home.path + "/") &&
@@ -202,7 +233,8 @@ extension DiskCleanup {
     }
 
     func projectFileValid(_ kind: Kind, parent: String, name: String) -> Bool {
-        guard kind.matches(name), kind == .flutter || isPlain(home.path + "/.git", directory: true) else { return false }
+        guard !CodexLibrary.contains(home.path), kind.matches(name),
+              kind == .flutter || isPlain(home.path + "/.git", directory: true) else { return false }
         switch kind {
         case .python:
             let source = String(name.prefix { $0 != "." }) + ".py"
@@ -293,6 +325,7 @@ extension DiskCleanup {
     }
 
     private func projectRepository(roots: [URL]) -> (DiskCleanup, String)? {
+        guard !CodexLibrary.contains(home.path) else { return nil }
         var marker = stat()
         if lstat(home.path + "/.git", &marker) == 0 {
             guard isPlain(home.path + "/.git", directory: true) else { return nil }
@@ -379,10 +412,21 @@ extension DiskCleanup {
             notes.append(Note(title, url, kb.map { $0 == 0 ? "0 B" : DiskFormatter.format(bytes: $0 * 1024) + "B" } ?? "未测得", reason))
         }
 
-        if includeExternal, .now < deadline, let note = try mountedMediaNote() { notes.append(note) }
+        if includeExternal, .now < deadline, let homeID = Volume(home).id {
+            var volumes = Set<String>()
+            for library in CodexLibrary.allCases {
+                try Task.checkCancellation()
+                do {
+                    guard let note = try mountedMediaNote(library, homeID: homeID),
+                          let id = note.volume.id, volumes.insert(id).inserted else { continue }
+                    notes.append(note)
+                } catch { limited = true }
+            }
+        }
         let gradleRoot = home.appendingPathComponent(".gradle/caches")
         let gradle = scanGradle ? gradleRoot.resolvingSymlinksInPath() : gradleRoot
-        let hasGradle = scanGradle && gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
+        let hasGradle = scanGradle && !CodexLibrary.contains(gradle.path) &&
+            gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
         for hint in mole?.hints ?? [] {
             let parts = hint.components(separatedBy: "   ")
             guard parts.count == 2 else { continue }

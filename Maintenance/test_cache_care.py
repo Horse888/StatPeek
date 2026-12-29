@@ -52,6 +52,45 @@ class MaintenanceTests(unittest.TestCase):
             care.images(True, (self.root,))
             self.assertEqual(inode, b.stat().st_ino)
 
+    def test_offline_mount_and_changed_volume_are_not_processed(self):
+        self.assertNotIn(care.HOME / ".codex/generated_images", care.IMAGES)
+        offline = self.root / "visualizations"
+        offline.mkdir(mode=0o500)
+        try:
+            with patch.object(care, "opened") as handles, patch.object(care, "candidates") as scan:
+                care.images(True, (offline,))
+                handles.assert_not_called()
+                scan.assert_not_called()
+        finally:
+            offline.chmod(0o700)
+        with (
+            patch.object(care, "opened", return_value=set()),
+            patch.object(care, "image_root", side_effect=[(1, 2), (3, 2)]),
+            patch.object(care, "replace") as replace,
+        ):
+            with self.assertRaises(ValueError):
+                care.images(True, (offline,))
+            replace.assert_not_called()
+
+    def test_skip_nested_mounts_and_redirected_folders(self):
+        import types
+
+        inner = self.root / "mounted"
+        inner.mkdir()
+        (self.root / "link").symlink_to(inner)
+        file = inner / "picture.png"
+        file.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(300000))
+        info = inner.lstat()
+        original = Path.lstat
+
+        def lstat(path):
+            if path == inner:
+                return types.SimpleNamespace(st_dev=info.st_dev + 1, st_mode=info.st_mode)
+            return original(path)
+
+        with patch.object(Path, "lstat", lstat), patch("time.time", return_value=time.time() + 90000):
+            self.assertFalse(care.candidates(self.root))
+
     def test_trace_guards(self):
         root = self.root / "T"
         root.mkdir()

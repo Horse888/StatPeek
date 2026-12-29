@@ -240,6 +240,7 @@ final class CleanupReview: NSViewController {
         let effect: String
         var index: Int?
         var categoryIndex: Int?
+        var isMediaLibrary = false
     }
 
     private func rows(_ plan: DiskCleanup.Plan) -> [Row] {
@@ -273,11 +274,14 @@ final class CleanupReview: NSViewController {
             }
         }
         guard !confirming && category == nil else { return rows }
+        var libraries = [Row]()
         for note in plan.notes where note.volume.external == external {
-            let row = Row(group: note.group, title: note.title, path: note.path, amount: note.amount, effect: note.reason)
-            if external && note.isMediaLibrary { rows.insert(row, at: 0) }
+            let row = Row(group: note.group, title: note.title, path: note.path, amount: note.amount,
+                          effect: note.reason, isMediaLibrary: note.isMediaLibrary)
+            if external && note.isMediaLibrary { libraries.append(row) }
             else { rows.append(row) }
         }
+        rows.insert(contentsOf: libraries, at: 0)
         if !external && plan.source != .mole {
             for kind in DiskCleanup.Kind.allCases where !kind.project &&
                 (plan.unavailable.contains(kind) || plan.protected.contains(kind)) {
@@ -368,6 +372,17 @@ final class CleanupReview: NSViewController {
             amount.alignment = .right
             if let index = row.index, let plan { amount.toolTip = "\(plan.items[index].bytes) 字节" }
             y += 22
+            if row.isMediaLibrary {
+                // Keep the first selectable cache visible even with all three mounts.
+                let path = label(row.path, .init(x: 28, y: y, width: 354, height: 17),
+                                 11, .regular, .dashboardSecondaryLabel, in: list)
+                path.setAccessibilityIdentifier("protected-codex-path")
+                path.setAccessibilityHelp(row.effect)
+                path.isSelectable = true
+                path.toolTip = row.path + "\n" + row.effect
+                y += 22
+                continue
+            }
             for (offset, text) in [row.path, row.effect].enumerated() {
                 let field = NSTextField(wrappingLabelWithString: text)
                 field.font = .systemFont(ofSize: offset == 0 ? 11 : 12)

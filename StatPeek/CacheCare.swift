@@ -115,7 +115,7 @@ enum CacheCare {
               let url = Bundle.main.url(forResource: "cache_care", withExtension: "py") else { return 78 }
         let code = try Data(contentsOf: url)
         let digest = SHA256.hash(data: code).map { String(format: "%02x", $0) }.joined()
-        guard digest == "af8ba6af6eda538bb6d9735cffb142cacfbd14ba9acbf77bee7dd7b0f86cce31" else { return 78 }
+        guard digest == "04aedd1ac6f4e681c002f26527c6e2c597da690afc8c9ce8c80f36737e565a9f" else { return 78 }
         let lock = try FileHandle(forReadingFrom: url)
         defer { try? lock.close() }
         guard flock(lock.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else { return 75 }

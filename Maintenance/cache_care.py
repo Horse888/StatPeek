@@ -87,7 +87,7 @@ def metadata(s):
 
 def same(p, s):
     n = p.lstat()
-    return n.st_ino == s.st_ino and n.st_ctime_ns == s.st_ctime_ns and metadata(n) == metadata(s)
+    return os.path.samestat(n, s) and n.st_ctime_ns == s.st_ctime_ns and metadata(n) == metadata(s)
 
 
 def replace(src, dest, original, checksum):
@@ -476,6 +476,13 @@ def candidates(root):
     def fail(e):
         raise e
 
+    def same_volume(folder, name):
+        try:
+            entry = (Path(folder) / name).lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_ISDIR(entry.st_mode) and entry.st_dev == dev
+
     for folder, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         if ".git" in dirs or ".git" in files:
             dirs.clear()
@@ -486,7 +493,7 @@ def candidates(root):
             if not d.startswith(".")
             and d not in SKIP
             and not d.endswith(PACKAGES)
-            and not (Path(folder) / d).is_symlink()
+            and same_volume(folder, d)
         ]
         if folder == str(root):
             continue
@@ -508,15 +515,30 @@ def candidates(root):
     return sizes
 
 
+def image_root(root):
+    if not root_ok(root):
+        raise ValueError("截图路径异常")
+    info = root.lstat()
+    # An unmounted library can leave a user-owned, read-only mount point.
+    if not (info.st_mode & stat.S_IWUSR) or info.st_flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE):
+        return None
+    return info.st_dev, info.st_ino
+
+
 def images(apply, roots):
     picked = total = 0
     for root in roots:
-        if not root_ok(root):
-            raise ValueError("截图路径异常")
+        identity = image_root(root)
+        if identity is None:
+            print(root.name, "目录只读，跳过")
+            continue
         print("扫描", root.name, flush=True)
         handles = opened()
         refreshed = 0
-        for group in candidates(root).values():
+        groups = candidates(root)
+        if image_root(root) != identity:
+            raise ValueError("截图目录或所在卷已变化")
+        for group in groups.values():
             if len(group) < 2:
                 continue
             distinct = []
@@ -547,8 +569,11 @@ def images(apply, roots):
                     continue
                 if not same(p, s):
                     continue
-                if apply and not replace(src, p, s, h):
-                    continue
+                if apply:
+                    if image_root(root) != identity:
+                        raise ValueError("截图目录或所在卷已变化")
+                    if not replace(src, p, s, h):
+                        continue
                 total += size
                 picked += 1
     print("Codex 完全重复的图片", picked, "份，约", round(total / 2**20, 2), "MiB，保留路径")

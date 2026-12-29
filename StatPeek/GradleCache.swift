@@ -34,6 +34,7 @@ extension DiskCleanup {
                 else { return nil }
                 path = target
             } else { path = alias }
+            guard !CodexLibrary.contains(path) else { return nil }
             let url = URL(fileURLWithPath: path, isDirectory: true)
             let volume = Volume(url)
             guard volume.local, volume.id != nil, !redirected || volume.external,

@@ -40,7 +40,7 @@ struct MolePreview: Sendable {
                   let kb = Int64(String(decoding: fields[i + 1], as: UTF8.self)), kb >= 0, kb <= Int64.max / 1024,
                   let known = Bool(String(decoding: fields[i + 3], as: UTF8.self)),
                   let path = String(data: fields[i + 5], encoding: .utf8) else { throw Failure.incomplete }
-            guard path.hasPrefix(prefix), path.utf8.count < Int(PATH_MAX),
+            guard path.hasPrefix(prefix), path.utf8.count < Int(PATH_MAX), !DiskCleanup.CodexLibrary.contains(path),
                   !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { continue }
             let relative = String(path.dropFirst(prefix.count))
             guard !relative.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
@@ -117,8 +117,16 @@ struct MolePreview: Sendable {
         defer { try? fm.removeItem(at: work) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-        let policy = includeExternal ? profile : profile + "\n(deny file-read* (subpath \"/Volumes\"))"
-        process.arguments = ["-D", "WORK=" + work.path, "-p", policy, "/bin/bash", "--noprofile",
+        var policy = includeExternal ? profile : profile + "\n(deny file-read* (subpath \"/Volumes\"))"
+        var parameters = ["-D", "WORK=" + work.path]
+        // The dedicated media mounts live under the home directory. A /Volumes
+        // restriction alone would still allow Mole to walk those data sets.
+        for (index, library) in DiskCleanup.CodexLibrary.allCases.enumerated() {
+            let key = "CODEX_\(index)"
+            parameters += ["-D", key + "=" + fm.homeDirectoryForCurrentUser.path + "/" + library.rawValue]
+            policy += "\n(deny file-read* (subpath (param \"\(key)\")))"
+        }
+        process.arguments = parameters + ["-p", policy, "/bin/bash", "--noprofile",
                              "--norc", "-c", script, "StatPeek-Mole", module]
         process.currentDirectoryURL = work
         process.standardInput = FileHandle.nullDevice

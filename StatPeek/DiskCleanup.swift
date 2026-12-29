@@ -147,7 +147,7 @@ struct DiskCleanup: Sendable {
             guard !indices.isEmpty, !expired, indices.allSatisfy(items.indices.contains) else { return nil }
             let selected = indices.map { items[$0] }
             guard let first = selected.first,
-                  selected.allSatisfy({ $0.device == first.device && $0.volume == first.volume }),
+                  selected.allSatisfy({ $0.device == first.device && $0.volume == first.volume && !CodexLibrary.contains($0.base.path) }),
                   !first.volume.external || (includesExternal && first.volume.local && first.volume.id != nil),
                   source != .external || (first.volume.external &&
                       selected.allSatisfy { $0.kind.standalone || $0.gradle != nil }) else { return nil }
@@ -461,7 +461,7 @@ struct DiskCleanup: Sendable {
             guard let rules = try? protections() else { return removed == 0 ? .failed : .skipped(plan.items.count - removed) }
             let allowed = approvedProjects(batch, rules: rules)
             guard let busy = try? busyInodes(batch), (try? protections()) == rules else { break }
-            for item in batch where !busy.contains(item.inode) {
+            for item in batch where !busy.contains(item.inode) && !CodexLibrary.contains(item.base.path) {
                 guard !Task.isCancelled, !plan.expired else { break }
                 let engine = DiskCleanup(home: item.base)
                 if item.kind.project {
