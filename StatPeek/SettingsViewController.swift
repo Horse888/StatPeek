@@ -10,6 +10,7 @@ final class SettingsViewController: NSViewController {
     var applicationIcon: NSImage?
     var scanDisk: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().scan() }
     var scanQuick: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().quickScan() }
+    var scanExternal: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().externalScan() }
     var scanBothWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan(includeExternal: true) }
     var scanWithMole: @Sendable () throws -> DiskCleanup.Plan = { try DiskCleanup().deepScan() }
     var runCleanup: @MainActor @Sendable (DiskCleanup.Plan) async -> SpaceCleanup.Report = { plan in
@@ -343,10 +344,15 @@ final class SettingsViewController: NSViewController {
     private func startScan(_ content: CleanupReview, quick: Bool) {
         guard !busy, inspection == nil, review.isShown, review.contentViewController === content,
               let card = cards[.disk] else { return }
-        let operation = quick ? scanQuick : (content.external ? scanBothWithMole : scanWithMole)
-        content.update(plan: nil, scanning: true, quick: quick)
-        card.setResult(quick ? "快扫内置盘…" : "Mole 扫描中…")
-        card.cleanupStatus.toolTip = nil
+        let externalOnly = quick && content.external
+        let operation = quick ? (externalOnly ? scanExternal : scanQuick) : (content.external ? scanBothWithMole : scanWithMole)
+        if externalOnly {
+            content.updateExternal(plan: nil, scanning: true)
+        } else {
+            content.update(plan: nil, scanning: true, quick: quick)
+            card.setResult(quick ? "快扫内置盘…" : "Mole 扫描中…")
+            card.cleanupStatus.toolTip = nil
+        }
         inspection = Task { [weak self, weak content, operation] in
             let task = Task.detached(priority: .utility, operation: operation)
             let result = await withTaskCancellationHandler {
@@ -356,6 +362,15 @@ final class SettingsViewController: NSViewController {
             self.inspection = nil
             guard self.review.isShown, self.review.contentViewController === content else {
                 self.publish(self.plan, card: card)
+                return
+            }
+            if externalOnly {
+                self.updateActions()
+                switch result {
+                case .success(let plan): content.updateExternal(plan: plan)
+                case .failure:
+                    content.updateExternal(plan: nil, failure: "无法核实外接盘或保护名单。请检查连接、目录权限和配置。")
+                }
                 return
             }
             switch result {
@@ -376,8 +391,13 @@ final class SettingsViewController: NSViewController {
         guard review.contentViewController === content, let card = cards[.disk] else { return }
         inspection?.cancel()
         inspection = nil
-        publish(plan, card: card, failure: previewFailure)
-        content.update(plan: plan, failure: previewFailure)
+        if content.scanningExternal {
+            updateActions()
+            content.updateExternal(plan: nil)
+        } else {
+            publish(plan, card: card, failure: previewFailure)
+            content.update(plan: plan, failure: previewFailure)
+        }
     }
 
     func dashboardClosed() {

@@ -48,7 +48,15 @@ private final class ReviewList: NSView {
 
 @MainActor
 final class CleanupReview: NSViewController {
-    private(set) var plan: DiskCleanup.Plan?
+    private var dashboardPlan: DiskCleanup.Plan?
+    private var externalPlan: DiskCleanup.Plan?
+    private var externalFailure: String?
+    private(set) var scanningExternal = false
+    private var externalSnapshot: DiskCleanup.Plan? {
+        if scanningExternal || externalFailure != nil { return nil }
+        return externalPlan ?? dashboardPlan
+    }
+    var plan: DiskCleanup.Plan? { external ? externalSnapshot : dashboardPlan }
     private var scanning = false
     private var quickRequest = false
     private var category: Category?
@@ -70,7 +78,7 @@ final class CleanupReview: NSViewController {
     var reviewedSelection: DiskCleanup.Plan? { confirming ? plan?.selecting(selected) : nil }
 
     init(plan: DiskCleanup.Plan?, failure: String? = nil) {
-        self.plan = plan
+        self.dashboardPlan = plan
         self.failure = failure
         super.init(nibName: nil, bundle: nil)
     }
@@ -91,9 +99,24 @@ final class CleanupReview: NSViewController {
     func update(plan: DiskCleanup.Plan?, scanning: Bool = false, failure: String? = nil, quick: Bool = false) {
         quickRequest = quick
         if quick || plan?.source == .quick { external = false }
-        self.plan = plan
+        dashboardPlan = plan
+        externalPlan = nil
+        externalFailure = nil
+        scanningExternal = false
         self.scanning = scanning
         self.failure = failure
+        reset()
+    }
+
+    // Keep two independent timestamps. Checking an external disk must not
+    // extend the five-minute validity of a pre-existing internal selection.
+    func updateExternal(plan: DiskCleanup.Plan?, scanning: Bool = false, failure: String? = nil) {
+        external = true
+        quickRequest = false
+        self.scanning = scanning
+        scanningExternal = scanning
+        externalPlan = plan
+        externalFailure = failure
         reset()
     }
 
@@ -251,8 +274,9 @@ final class CleanupReview: NSViewController {
         }
         guard !confirming && category == nil else { return rows }
         for note in plan.notes where note.volume.external == external {
-            rows.append(Row(group: note.group, title: note.title, path: note.path,
-                            amount: note.amount, effect: note.reason))
+            let row = Row(group: note.group, title: note.title, path: note.path, amount: note.amount, effect: note.reason)
+            if external && note.isMediaLibrary { rows.insert(row, at: 0) }
+            else { rows.append(row) }
         }
         if !external && plan.source != .mole {
             for kind in DiskCleanup.Kind.allCases where !kind.project &&
@@ -270,8 +294,9 @@ final class CleanupReview: NSViewController {
         let hasExceptions = plan?.items.enumerated().contains {
             $0.element.volume.external == external && $0.element.needsException && (!confirming || selected.contains($0.offset))
         } == true
-        let headline = confirming ? (hasExceptions ? "确认本次放行" : "确认所选文件") : scanning ? (quickRequest ? "正在快速检查…" : "正在预扫描…") :
-            failure != nil ? "扫描未完成" : plan?.source == .quick ? "快速清理" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
+        let failure = external ? externalFailure ?? self.failure : self.failure
+        let headline = confirming ? (hasExceptions ? "确认本次放行" : "确认所选文件") : scanning ? (quickRequest ? "正在快速检查…" : scanningExternal ? "正在检查外接盘…" : "正在预扫描…") :
+            failure != nil ? "扫描未完成" : external ? "外接盘清理" : plan?.source == .quick ? "快速清理" : plan?.mole == nil ? "清理范围" : "Mole 预扫描"
         label(headline, .init(x: 18, y: 466, width: 212, height: 26), 17, .semibold)
         if !confirming {
             button(scanning ? "停止扫描" : external ? "同时扫描两盘" : "Mole 深扫内置盘", scanning ? "stop.circle" : "sparkle.magnifyingglass",
@@ -282,12 +307,14 @@ final class CleanupReview: NSViewController {
         volumes.frame = NSRect(x: 15, y: 420, width: 402, height: 32)
         volumes.selectedSegment = external ? 1 : 0
         volumes.setAccessibilityIdentifier("cleanup-volumes")
-        volumes.isEnabled = !confirming && plan != nil
+        volumes.isEnabled = !confirming && !scanning && dashboardPlan != nil
         for i in 0...1 {
-            let items = plan?.items.filter { $0.volume.external == (i == 1) } ?? []
+            let snapshot = i == 1 ? externalSnapshot : dashboardPlan
+            let items = snapshot?.items.filter { $0.volume.external == (i == 1) } ?? []
             let bytes = items.reduce(Int64.zero) { $0 + $1.bytes }
             let amount = bytes == 0 ? "0 B" : DiskFormatter.format(bytes: bytes) + "B"
-            let suffix = plan == nil ? "" : i == 1 && plan?.includesExternal == false ? " · 未扫描" : " · 可选 " + amount
+            let suffix = snapshot == nil ? "" : i == 1 && snapshot?.includesExternal == false ? " · 未扫描" :
+                snapshot?.expired == true ? " · 已过期" : snapshot?.partial == true && items.isEmpty ? " · 检查不完整" : " · 可选 " + amount
             volumes.setLabel((i == 0 ? "内置盘" : "外接盘") + suffix, forSegment: i)
             volumes.setImage(NSImage(systemSymbolName: i == 0 ? "internaldrive" : "externaldrive", accessibilityDescription: nil), forSegment: i)
             volumes.setWidth(194, forSegment: i)
@@ -362,7 +389,8 @@ final class CleanupReview: NSViewController {
         if all.isEmpty {
             let message = failure ?? (scanning ? "正在只读检查缓存与项目占用。关闭详情即可停止，不会删除文件。" :
                 plan == nil ? "无法读取保护名单，已暂停清理。请检查 ~/.config/mole/whitelist。" :
-                externalPending ? "默认只扫描内置盘。点右上角「同时扫描两盘」可检查外接盘，容量分开显示。" :
+                externalPending ? "点「扫描外接盘」检查项目和 Gradle 缓存。\nCodex 仅显示占用，保留截图、录屏和设计稿。" :
+                external ? "没有找到可核验的外接缓存。请检查磁盘连接和目录权限。只扫描已配置的位置，保留在用文件。" :
                 "本轮没有此磁盘的候选文件。深度扫描仅检查已配置位置，近期变动、占用中或无法核实的文件会保留。")
             let field = NSTextField(wrappingLabelWithString: message)
             field.frame = .init(x: 22, y: 78, width: 340, height: 110)
@@ -388,8 +416,10 @@ final class CleanupReview: NSViewController {
             "切换磁盘会清空选择。占用中或已变化的文件会跳过。"
         label(hint, .init(x: 18, y: 56, width: 398, height: 20), 11, .regular, .secondaryLabelColor)
         let back = confirming || category != nil
-        button(confirming ? "返回修改" : category != nil ? "全部分类" : plan?.source == .quick ? "重新快扫" : "快扫内置盘", back ? "chevron.backward" : "arrow.clockwise",
-               "rescan-cleanup", #selector(rescanFiles), 14, 14, 111).isEnabled = !scanning
+        let scanTitle = external ? "扫描外接盘" : plan?.source == .quick ? "重新快扫" : "快扫内置盘"
+        button(confirming ? "返回修改" : category != nil ? "全部分类" : scanTitle,
+               back ? "chevron.backward" : external ? "externaldrive" : "arrow.clockwise",
+               "rescan-cleanup", #selector(rescanFiles), 14, 14, 126).isEnabled = !scanning
         button("取消", "xmark", "cancel-review", #selector(cancelReview), 190, 14, 82)
         confirm = button(confirming ? (hasExceptions ? "放行并清理" : "确认清理") : "核对所选", confirming ? "trash" : "checklist",
                          "confirm-cleanup", #selector(confirmFiles(_:)), 280, 14, 136, tint: confirming ? .systemRed : .systemBlue)
@@ -401,6 +431,8 @@ final class CleanupReview: NSViewController {
         confirm.isEnabled = approval != nil && !scanning
         summary.stringValue = plan?.expired == true ? "清单已过期，请重新检查" : plan == nil ? "" :
             externalPending ? "外接盘尚未扫描" :
+            external && selected.isEmpty && plan?.items.contains(where: { $0.volume.external }) == false ?
+                (plan?.partial == true ? "检查不完整 · 请重试" : "可选 0 项 · 资料保留") :
             selected.isEmpty && !categories.isEmpty ? "可选 \(plan?.items.count ?? 0) 项 · 尚未勾选" :
             selected.isEmpty && plan?.mole != nil && plan?.items.contains(where: { $0.volume.external == external }) == false
             ? "仅查看 · \(plan?.notes.filter { $0.volume.external == external }.count ?? 0) 项" :

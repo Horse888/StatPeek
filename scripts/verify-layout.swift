@@ -126,10 +126,22 @@ struct LayoutVerification {
             precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
             try capture(4, "external", child)
             precondition(button(child.contentView!, "mole-preview").title == "同时扫描两盘")
+            precondition(button(child.contentView!, "rescan-cleanup").title == "扫描外接盘")
             precondition(!descendants(child.contentView!).contains { $0.accessibilityIdentifier() == "cleanup-item" })
             let both = CommandLine.arguments.contains("--include-external")
             var reviewedExternal = false
             if both {
+                let separate = button(child.contentView!, "rescan-cleanup")
+                precondition(separate.sendAction(separate.action, to: separate.target))
+                precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
+                let end = Date().addingTimeInterval(45)
+                while !info.isEnabled && Date() < end {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+                }
+                precondition(info.isEnabled && fields.first { $0.accessibilityIdentifier() == "cleanup-status" }!.stringValue == status)
+                precondition(descendants(child.contentView!).contains { ($0 as? NSTextField)?.stringValue == "外接盘清理" })
+                precondition(!button(child.contentView!, "confirm-cleanup").isEnabled)
+                try capture(10, "external-only", child)
                 let expand = button(child.contentView!, "mole-preview")
                 precondition(expand.sendAction(expand.action, to: expand.target))
                 let deadline = Date().addingTimeInterval(240)

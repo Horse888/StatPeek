@@ -190,12 +190,15 @@ extension DiskCleanup {
         return logical + DiskCleanup(home: store.base).matchingRules(relative, by: rules)
     }
 
-    func inspectGradle(now: Date, rules: [String], items: inout [Item], notes: inout [Note], limited: inout Bool) throws {
+    func inspectGradle(now: Date, rules: [String], items: inout [Item], notes: inout [Note], limited: inout Bool,
+                       expected: GradleStore? = nil, deadline budget: ContinuousClock.Instant? = nil) throws {
         guard let store = GradleStore(home: home) else { return }
+        if let expected, expected != store { limited = true; return }
         let engine = DiskCleanup(home: store.base)
         let folder = GradleStore.folder
         let url = store.base.appendingPathComponent(folder)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
+        let end = ContinuousClock.now.advanced(by: .seconds(25))
+        let deadline = min(end, budget ?? end)
         let cutoff = Int(now.timeIntervalSince1970) - Self.cacheQuietPeriod
         var pending = [Item](), held = [Note]()
         do {

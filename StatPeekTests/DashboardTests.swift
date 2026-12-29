@@ -281,6 +281,48 @@ final class DashboardTests: XCTestCase {
     }
 
     @MainActor
+    func testExternalReviewIsExplicitAndDoesNotRefreshInternalSnapshot() throws {
+        let first = DiskCleanup.Plan(items: [], unavailable: [], protected: [], checked: .now.advanced(by: .seconds(-240)), quick: true)
+        let review = CleanupReview(plan: first)
+        func control(_ id: String) throws -> NSControl {
+            try XCTUnwrap(descendants(review.view).first { $0.accessibilityIdentifier() == id } as? NSControl)
+        }
+        func switchTo(_ index: Int) throws {
+            let menu = try XCTUnwrap(try control("cleanup-volumes") as? NSSegmentedControl)
+            XCTAssertTrue(menu.isEnabled)
+            menu.selectedSegment = index
+            XCTAssertTrue(menu.sendAction(menu.action, to: menu.target))
+        }
+        var requests = 0
+        review.onRescan = { requests += 1 }
+        try switchTo(1)
+        XCTAssertEqual(requests, 0)
+        let scan = try XCTUnwrap(try control("rescan-cleanup") as? NSButton)
+        XCTAssertEqual(scan.title, "扫描外接盘")
+        XCTAssertTrue(scan.sendAction(scan.action, to: scan.target))
+        XCTAssertEqual(requests, 1)
+        review.updateExternal(plan: nil, scanning: true)
+        XCTAssertNil(review.plan)
+        XCTAssertFalse(try control("cleanup-volumes").isEnabled)
+        XCTAssertFalse(try control("confirm-cleanup").isEnabled)
+        let result = DiskCleanup.Plan(items: [], unavailable: [], protected: [], includesExternal: true)
+        review.updateExternal(plan: result)
+        XCTAssertEqual(review.plan?.source, .external)
+        XCTAssertFalse(try control("confirm-cleanup").isEnabled)
+        try switchTo(0)
+        XCTAssertEqual(review.plan?.checked, first.checked)
+        try switchTo(1)
+        XCTAssertEqual(review.plan?.checked, result.checked)
+        review.updateExternal(plan: nil, failure: "连接已断开")
+        XCTAssertNil(review.plan)
+        XCTAssertTrue(descendants(review.view).contains { ($0 as? NSTextField)?.stringValue == "连接已断开" })
+        XCTAssertFalse(try control("confirm-cleanup").isEnabled)
+        try switchTo(0)
+        XCTAssertEqual(review.plan?.checked, first.checked)
+        XCTAssertEqual(requests, 1)
+    }
+
+    @MainActor
     func testSwitchVolumeAndRefreshDiscardHiddenChoices() throws {
         let home = try isolatedCleanupHome()
         let root = home.appendingPathComponent(DiskCleanup.Kind.npm.directory)

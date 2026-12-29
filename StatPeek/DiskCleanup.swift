@@ -116,7 +116,7 @@ struct DiskCleanup: Sendable {
     }
 
     struct Plan: Sendable {
-        enum Source: Sendable { case panel, quick, mole }
+        enum Source: Sendable { case panel, quick, external, mole }
         let source: Source
         let items: [Item]
         let unavailable: Set<Kind>
@@ -146,7 +146,11 @@ struct DiskCleanup: Sendable {
         func selecting(_ indices: IndexSet) -> Plan? {
             guard !indices.isEmpty, !expired, indices.allSatisfy(items.indices.contains) else { return nil }
             let selected = indices.map { items[$0] }
-            guard Set(selected.map(\.device)).count == 1 else { return nil }
+            guard let first = selected.first,
+                  selected.allSatisfy({ $0.device == first.device && $0.volume == first.volume }),
+                  !first.volume.external || (includesExternal && first.volume.local && first.volume.id != nil),
+                  source != .external || (first.volume.external &&
+                      selected.allSatisfy { $0.kind.standalone || $0.gradle != nil }) else { return nil }
             return Plan(items: selected, unavailable: unavailable, protected: protected,
                         limited: limited, checked: checked, mole: mole, includesExternal: includesExternal, quick: source == .quick)
         }
@@ -154,7 +158,7 @@ struct DiskCleanup: Sendable {
         init(items: [Item], unavailable: Set<Kind>, protected: Set<Kind>, limited: Bool = false,
              checked: ContinuousClock.Instant = .now, mole: MolePreview? = nil, notes: [Note] = [],
              includesExternal: Bool = false, quick: Bool = false) {
-            self.source = mole != nil ? .mole : quick ? .quick : .panel
+            self.source = mole != nil ? .mole : includesExternal ? .external : quick ? .quick : .panel
             self.items = items
             self.unavailable = unavailable
             self.protected = protected
@@ -319,6 +323,11 @@ struct DiskCleanup: Sendable {
         try collect(now: now, mole: nil, includeExternal: false, deadline: .now.advanced(by: budget))
     }
 
+    /// An explicit request, independent of Mole and of the dashboard's internal snapshot.
+    func externalScan(now: Date = Date(), budget: Duration = .seconds(35)) throws -> Plan {
+        try collect(now: now, mole: nil, includeExternal: true, deadline: .now.advanced(by: budget))
+    }
+
     func scan(now: Date = Date(), mole: MolePreview? = nil, includeExternal: Bool = false) throws -> Plan {
         try collect(now: now, mole: mole, includeExternal: includeExternal && mole != nil, deadline: nil)
     }
@@ -326,7 +335,8 @@ struct DiskCleanup: Sendable {
     private func collect(now: Date, mole: MolePreview?, includeExternal: Bool,
                          deadline: ContinuousClock.Instant?) throws -> Plan {
         try Task.checkCancellation()
-        let quick = deadline != nil
+        let externalOnly = includeExternal && mole == nil
+        let quick = deadline != nil && !externalOnly
         func outOfTime() -> Bool { deadline.map { .now >= $0 } ?? false }
         var limited = false
         let rules = try protections()
@@ -337,7 +347,7 @@ struct DiskCleanup: Sendable {
         let volume = Volume(home)
         guard !quick || (volume.local && !volume.external && volume.id != nil) else { throw CocoaError(.fileReadNoPermission) }
         var remaining = 32_768
-        fixed: for kind in Kind.allCases where !kind.project && kind != .gradle {
+        fixed: for kind in Kind.allCases where !externalOnly && !kind.project && kind != .gradle {
             if outOfTime() { limited = true; break }
             if items.count == limit { break }
             try Task.checkCancellation()
@@ -392,7 +402,15 @@ struct DiskCleanup: Sendable {
         }
         var notes = [Note]()
         limited = limited || items.count == limit
-        if let deadline {
+        if externalOnly, let deadline {
+            try inspectStorage(nil, now: now, rules: rules, items: &items, notes: &notes, limited: &limited,
+                               includeExternal: true, scanGradle: false, deadline: deadline)
+            if !outOfTime(), let store = GradleStore(home: home), store.volume.external {
+                try inspectGradle(now: now, rules: rules, items: &items, notes: &notes, limited: &limited,
+                                  expected: store, deadline: deadline)
+            }
+            limited = limited || outOfTime()
+        } else if let deadline {
             try inspectStorage(nil, now: now, rules: rules, items: &items, notes: &notes, limited: &limited,
                                includeExternal: false, scanGradle: false, deadline: deadline)
         } else if let mole {
@@ -428,8 +446,8 @@ struct DiskCleanup: Sendable {
         }
         try Task.checkCancellation()
         idle.sort { $0.bytes == $1.bytes ? $0.path < $1.path : $0.bytes > $1.bytes }
-        return Plan(items: idle.filter { !unavailable.contains($0.kind) && (includeExternal || !$0.volume.external) }, unavailable: unavailable,
-                    protected: excluded, limited: limited, mole: mole, notes: notes.filter { includeExternal || !$0.volume.external },
+        return Plan(items: idle.filter { !unavailable.contains($0.kind) && (externalOnly ? $0.volume.external : includeExternal || !$0.volume.external) }, unavailable: unavailable,
+                    protected: excluded, limited: limited, mole: mole, notes: notes.filter { externalOnly ? $0.volume.external : includeExternal || !$0.volume.external },
                     includesExternal: includeExternal, quick: quick)
     }
 
@@ -473,6 +491,7 @@ struct DiskCleanup: Sendable {
                     func finish() {
                         var current = stat()
                         guard !plan.expired, !Task.isCancelled, (try? protections()) == rules, unchanged(),
+                              !item.volume.external || Volume(item.base) == item.volume,
                               fstatat(fd, item.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
                               current.st_dev == item.device, current.st_ino == item.inode, current.st_nlink == 1,
                               current.st_ctimespec.tv_sec == item.changed, current.st_ctimespec.tv_nsec == item.nanos

@@ -113,6 +113,37 @@ final class DiskCleanupTests: XCTestCase {
         return -1
     }
 
+    func testExternalScanNeverFallsBackToHomeOrAcceptsItsCaches() throws {
+        try fixture { engine, root in
+            let file = try log(root, 1)
+            let media = engine.home.appendingPathComponent(".codex/visualizations")
+            try fm.createDirectory(at: media, withIntermediateDirectories: true)
+            try Data(repeating: 3, count: 16_384).write(to: media.appendingPathComponent("draft.png"))
+            let prior = try engine.scan(now: future)
+            XCTAssertEqual(prior.items.map(\.path), [file.path])
+            let scan = try engine.externalScan(now: future)
+            XCTAssertEqual(scan.source, .external)
+            XCTAssertTrue(scan.includesExternal)
+            XCTAssertNil(scan.mole)
+            XCTAssertTrue(scan.items.isEmpty)
+            XCTAssertFalse(scan.notes.contains { $0.path == media.path })
+            XCTAssertTrue(try engine.externalScan(now: future, budget: .zero).limited)
+            let mixed = DiskCleanup.Plan(items: prior.items, unavailable: [], protected: [], includesExternal: true)
+            XCTAssertNil(mixed.confirmedSelection([0]))
+            XCTAssertEqual(engine.apply(mixed, now: future, remove: unexpectedRemoval), .failed)
+        }
+    }
+
+    func testExternalScanRejectsRedirectedProtectionList() throws {
+        try fixture { engine, root in
+            let file = try log(root, 1)
+            let rules = engine.home.appendingPathComponent(".config/mole/whitelist")
+            try fm.createDirectory(at: rules.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: rules, withDestinationURL: file)
+            XCTAssertThrowsError(try engine.externalScan(now: future))
+        }
+    }
+
     func testQuickScanWithoutMoleRequiresConfirmationEvenForOrdinaryFiles() throws {
         try fixture { engine, root in
             let npm = try log(root, 1)

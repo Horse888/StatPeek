@@ -6,17 +6,27 @@ extension DiskCleanup {
         let external: Bool
         let id: String?
         let local: Bool
+        let mount: String?
 
         init(_ url: URL) {
-            let values = try? url.resourceValues(forKeys: [.volumeIsInternalKey, .volumeUUIDStringKey, .volumeIsLocalKey])
-            external = values?.volumeIsInternal == false || url.path.hasPrefix("/Volumes/")
+            // Rebuild the URL to avoid reusing resource values cached before a detach.
+            let values = try? URL(fileURLWithPath: url.path, isDirectory: true).resourceValues(
+                forKeys: [.volumeIsInternalKey, .volumeUUIDStringKey, .volumeIsLocalKey, .volumeURLKey])
+            mount = values?.volume?.path
+            let underVolumes = url.path.hasPrefix("/Volumes/")
+            let mounted = mount.map { url.path == $0 || url.path.hasPrefix($0 + "/") } == true
+            // A directory left behind in /Volumes on the boot disk is not a mounted target.
+            let validMount = !underVolumes || (mounted && mount?.hasPrefix("/Volumes/") == true)
+            external = values?.volumeIsInternal == false || underVolumes ||
+                (mounted && mount?.hasSuffix("/.codex/visualizations") == true)
             id = values?.volumeUUIDString
-            local = values?.volumeIsLocal == true
+            local = values?.volumeIsLocal == true && validMount
         }
     }
 
     struct Note: Sendable {
         var group = "保留 · 占用不累加"
+        var isMediaLibrary = false
         let title: String
         let path: String
         let amount: String
@@ -36,6 +46,42 @@ extension DiskCleanup {
                       DiskFormatter.format(bytes: item.bytes) + "B", reason)
             group = item.kind.needsReview ? "需复核 · 暂不可选" : "可重建 · 暂不可选"
         }
+    }
+
+    /// A dedicated APFS volume has its own usage even though free space is
+    /// shared by the entire container. Read it once, without walking media.
+    private func mountedMediaNote() throws -> Note? {
+        let media = home.appendingPathComponent(".codex/visualizations", isDirectory: true)
+        let volume = Volume(media)
+        guard volume.local, volume.external, volume.id != nil, volume.id != Volume(home).id,
+              volume.mount == media.path else { return nil }
+        let fd = open(media.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { close(fd) }
+        var root = stat(), parent = stat(), fs = statfs()
+        guard fstat(fd, &root) == 0, root.st_uid == getuid(),
+              lstat(home.path, &parent) == 0, root.st_dev != parent.st_dev, fstatfs(fd, &fs) == 0
+        else { throw CocoaError(.fileReadUnknown) }
+        let format = withUnsafeBytes(of: fs.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        guard format == "apfs" else { return nil }
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.commonattr = UInt32(ATTR_CMN_RETURNED_ATTRS)
+        attributes.volattr = UInt32(ATTR_VOL_INFO) | UInt32(ATTR_VOL_SPACEUSED)
+        let offset = MemoryLayout<UInt32>.size + MemoryLayout<attribute_set_t>.size
+        var data = [UInt8](repeating: 0, count: offset + MemoryLayout<off_t>.size)
+        let used = data.withUnsafeMutableBytes { bytes -> Int64? in
+            guard fgetattrlist(fd, &attributes, bytes.baseAddress, bytes.count, 0) == 0,
+                  bytes.loadUnaligned(as: UInt32.self) == bytes.count,
+                  bytes.loadUnaligned(fromByteOffset: 4, as: attribute_set_t.self).volattr & UInt32(ATTR_VOL_SPACEUSED) != 0
+            else { return nil }
+            return bytes.loadUnaligned(fromByteOffset: offset, as: off_t.self)
+        }
+        var note = Note("Codex 可视化资料", media, used.flatMap { $0 > 0 ? DiskFormatter.format(bytes: $0) + "B" : nil } ?? "未测得",
+                        "资料卷占用，保留截图、录屏和设计稿。设置中的每日维护可对相同截图做 APFS 去重，保留原路径。")
+        guard note.volume == volume else { throw CocoaError(.fileReadUnknown) }
+        note.isMediaLibrary = true
+        return note
     }
 
     // No file contents or commands from the project are executed.
@@ -131,7 +177,7 @@ extension DiskCleanup {
         }
     }
 
-    private func roots(includeExternal: Bool = true) throws -> [URL] {
+    private func roots(includeExternal: Bool = true, externalOnly: Bool = false) throws -> [URL] {
         var paths = try configuration("purge_paths")
         var info = stat()
         if paths.isEmpty, lstat(home.path + "/.config/mole/purge_paths", &info) != 0, errno == ENOENT {
@@ -141,12 +187,16 @@ extension DiskCleanup {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             let external = path.hasPrefix("/Volumes/") && url.pathComponents.count >= 4
             let relative = String(path.dropFirst(home.path.count + 1))
-            guard !url.pathComponents.contains(where: { Self.sensitive($0) }),
+            guard !path.lowercased().contains("/.codex/visualizations"),
+                  !url.pathComponents.contains(where: { Self.sensitive($0) }),
                   !path.split(separator: "/").contains(".."), !path.contains("/./"),
                   (includeExternal && external) || (path.hasPrefix(home.path + "/") &&
                      (relative == ".codex/worktrees" || (!relative.contains("/") && !relative.hasPrefix(".")
                         && !["Library", "Applications", "Pictures", "Music", "Movies"].contains(relative)))),
-                  isPlain(path, directory: true), Volume(url).local, includeExternal || !Volume(url).external else { return nil }
+                  isPlain(path, directory: true) else { return nil }
+            let volume = Volume(url)
+            guard volume.local, volume.id != nil, includeExternal || !volume.external,
+                  !externalOnly || volume.external else { return nil }
             return url
         }
     }
@@ -302,6 +352,7 @@ extension DiskCleanup {
     func inspectStorage(_ mole: MolePreview?, now: Date, rules: [String], items: inout [Item],
                         notes: inout [Note], limited: inout Bool, includeExternal: Bool, scanGradle: Bool,
                         deadline: ContinuousClock.Instant) throws {
+        let externalOnly = includeExternal && mole == nil
         var seen = Set<String>()
         func measure(_ url: URL, _ title: String, _ reason: String, version: String? = nil) throws {
             try Task.checkCancellation()
@@ -328,6 +379,7 @@ extension DiskCleanup {
             notes.append(Note(title, url, kb.map { $0 == 0 ? "0 B" : DiskFormatter.format(bytes: $0 * 1024) + "B" } ?? "未测得", reason))
         }
 
+        if includeExternal, .now < deadline, let note = try mountedMediaNote() { notes.append(note) }
         let gradleRoot = home.appendingPathComponent(".gradle/caches")
         let gradle = scanGradle ? gradleRoot.resolvingSymlinksInPath() : gradleRoot
         let hasGradle = scanGradle && gradle.path.hasSuffix("/.gradle/caches") && Volume(gradle).local && isPlain(gradle.path, directory: true)
@@ -373,7 +425,7 @@ extension DiskCleanup {
                        ("build/app/outputs", "Android 安装包", "可能涉及签名、交付或路径依赖，保留。"),
                        ("build/ios/iphonesimulator", "模拟器 App", "可能依赖原路径，保留签名与应用。")]
         var projects = Set<String>(), candidates = [Item]()
-        let starts = try roots(includeExternal: includeExternal)
+        let starts = try roots(includeExternal: includeExternal, externalOnly: externalOnly)
         var queue = starts.map { ($0, 0, DiskCleanup(home: $0)) }
         var pos = 0
         while pos < queue.count {
@@ -412,7 +464,8 @@ extension DiskCleanup {
                 }
             }
             let volume = Volume(base)
-            guard volume.local, volume.id != nil, includeExternal || !volume.external else { continue }
+            guard volume.local, volume.id != nil, includeExternal || !volume.external,
+                  !externalOnly || volume.external else { continue }
             for kind in Kind.allCases where kind.project && (mole != nil || kind.standalone) && (!moduleOnly || kind == .flutter) && names.contains(String(kind.directory.prefix { $0 != "/" })) {
                 guard engine.isPlain(base.path + "/" + kind.directory, directory: true) else { continue }
                 for parent in engine.projectFolders(kind) {
